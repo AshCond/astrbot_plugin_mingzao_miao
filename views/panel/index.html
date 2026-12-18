@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>早晚安~ · 生活年轮</title>
+<script src="/api/plugin/page/bridge-sdk.js"></script>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<!-- 3 秒开屏动画：淡出后不常驻，pointer-events:none 不挡交互 -->
+<div class="intro" id="intro" aria-hidden="true">
+  <div class="intro-inner">
+    <div class="intro-logo">早<span>晚安~</span></div>
+    <div class="intro-sub">把每一天，攒成一本生活年轮</div>
+    <div class="intro-bar"><i></i></div>
+  </div>
+</div>
+
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand"><span class="dot"></span> 早晚安~ <em>生活年轮</em></div>
+    <div class="tools">
+      <input id="scopeFilter" placeholder="会话标识（留空看全部）" title="筛选会话标识">
+      <input id="panelToken" type="password" placeholder="面板口令（未设置可留空）" title="配置项 panel_token">
+      <button class="btn" data-act="refresh">刷新</button>
+      <span class="ver" id="ver"></span>
+    </div>
+  </header>
+
+  <main class="wrap">
+
+    <!-- 总览 -->
+    <details class="card" open>
+      <summary><h2>总览</h2><span class="tag">此刻</span></summary>
+      <div class="grid" id="overview"></div>
+      <p class="hint" id="greetHint"></p>
+    </details>
+
+    <!-- 生活记录本 -->
+    <details class="card">
+      <summary><h2>生活记录本</h2><span class="tag">随手记</span></summary>
+      <div class="row" id="noteForm">
+        <input id="noteScope" placeholder="会话标识（可留空用 global）">
+        <input id="noteUser" placeholder="用户 ID（可留空）">
+        <input id="noteText" placeholder="今天想记一句什么？">
+        <input id="noteMood" placeholder="心情（可留空）">
+        <button class="btn primary" data-act="addNote">记一笔</button>
+      </div>
+      <div class="table" id="notes"></div>
+    </details>
+
+    <!-- 早晚安会话 -->
+    <details class="card">
+      <summary><h2>早晚安会话</h2><span class="tag">作息</span></summary>
+      <p class="hint">「修正」用新睡眠小时数闭合该会话；「删除」直接移除这一条记录。</p>
+      <div class="table" id="sessions"></div>
+    </details>
+
+    <!-- 时光胶囊 · 生活年轮 -->
+    <details class="card" open>
+      <summary><h2>时光胶囊 · 生活年轮</h2><span class="tag gold">原创</span></summary>
+      <p class="hint">一天一页，颜色越亮那天记得越多。每月自动生成一张年轮卡。</p>
+      <div class="calendar-head">
+        <button class="btn" data-act="prevMonth">‹</button>
+        <span id="monthLabel"></span>
+        <button class="btn" data-act="nextMonth">›</button>
+        <button class="btn primary" data-act="capsule">本月年轮卡</button>
+      </div>
+      <div class="calendar" id="calendar"></div>
+      <div class="capsule" id="capsule" hidden></div>
+    </details>
+
+    <!-- 统计 -->
+    <details class="card">
+      <summary><h2>统计与分析</h2><span class="tag">作息画像</span></summary>
+      <div class="grid" id="stats"></div>
+      <div class="table" id="statsTop"></div>
+    </details>
+
+    <!-- 联想（只读） -->
+    <details class="card">
+      <summary><h2>记忆联想 <small>只读 · 默认关闭</small></h2><span class="tag">可选</span></summary>
+      <p class="hint">只探测插件是否安装，绝不读写记忆库，绝不污染记忆。不装也能完整使用。</p>
+      <div class="grid" id="linker"></div>
+    </details>
+
+    <!-- 工作区插件推荐 -->
+    <details class="card">
+      <summary><h2>搭配推荐 · 工作区插件</h2><span class="tag">看看有没有人会用到</span></summary>
+      <div class="recs" id="recs"></div>
+    </details>
+
+  </main>
+</div>
+
+<div class="toastwrap" id="toasts"></div>
+<script src="./panel.js"></script>
+</body>
+</html>

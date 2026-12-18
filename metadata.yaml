@@ -1,0 +1,50 @@
+name: astrbot_plugin_mingzao_miao
+display_name: 早晚安~
+short_desc: 早晚安记录 + 生活记录本 + 时光胶囊。早晚一句，攒成一本生活年轮。
+desc: |
+  早晚安~ 把每天的「早安 / 晚安」和随手记，攒成一本只属于你的生活记录本。
+
+  · 早晚安正则识别，会话自动配对，迟到早安会补全前一天
+  · 定时主动问候，早中晚三段随机窗口与可自定义规则、白名单，不打扰没加的人
+  · 多行回复模板池与变量替换，可选 LLM 或混合回复，提示词可自定义
+  · 随手记：一句话记下今天，日志式生活记录本
+  · 统计 / 修正 / 睡眠目标 / 连续记录 / LLM 个性化分析：看你多久没好好说晚安
+  · 生活年轮 · 时光胶囊：一天一页，日历热力图，每月一张年轮卡
+  · 黑灰毛玻璃面板，3 秒开屏动画，可折叠分区，支持会话筛选与会话修正
+
+  联想但不绑定：可选读取 memory_companion / livingmemory 是否存在，绝不写入、绝不污染记忆；不装这两个也能完整使用。
+version: 0.3.0
+author: 娜莉灵
+repo: https://github.com/AshCond/astrbot_plugin_mingzao_miao
+astrbot_version: ">=4.27.5"
+support_platforms:
+  - aiocqhttp
+  - qq_official
+  - qq_official_webhook
+  - telegram
+  - discord
+  - lark
+  - dingtalk
+  - slack
+  - kook
+  - satori
+  - wecom
+  - weixin_oc
+  - misskey
+  - line
+  - matrix
+  - mattermost
+  - vocechat
+tags:
+  - 早晚安
+  - 生活记录
+  - 时光胶囊
+  - 作息
+  - 统计
+  - 黑灰毛玻璃
+views:
+  - name: panel
+    target: plugin_page
+    title: 早晚安~ 生活年轮
+    description: 黑灰毛玻璃面板。总览、生活记录本、早晚安会话、时光年轮、统计、联想、插件推荐。3 秒开屏动画，可折叠分区。
+    version: 1

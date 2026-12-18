@@ -1,0 +1,211 @@
+{
+  "enable": {
+    "description": "插件总开关",
+    "type": "bool",
+    "default": true
+  },
+  "timezone": {
+    "description": "统计日界线与问候计划使用的时区。填 Asia/Shanghai、UTC+8 等；无法解析时回退运行环境本地时区",
+    "type": "string",
+    "default": "Asia/Shanghai"
+  },
+  "good_morning_patterns": {
+    "description": "早安触发正则，每行一条，# 开头忽略",
+    "type": "text",
+    "default": "早安\n早上好\n早呀\n早上好呀\n早安呀\n早哦\n早晨好\n起床啦\n醒啦\ngood morning"
+  },
+  "good_night_patterns": {
+    "description": "晚安触发正则，每行一条，# 开头忽略",
+    "type": "text",
+    "default": "晚安\n晚安啦\n晚安呀\n睡觉啦\n睡啦\n睡了\n去睡了\n准备睡了\ngood night\n晚安好梦"
+  },
+  "ignore_case": {
+    "description": "正则匹配忽略大小写",
+    "type": "bool",
+    "default": true
+  },
+  "day_boundary_hour": {
+    "description": "统计日界线小时 0-12，早于该点算前一天",
+    "type": "int",
+    "default": 4,
+    "min": 0,
+    "max": 12
+  },
+  "duplicate_night_policy": {
+    "description": "重复晚安处理策略",
+    "type": "string",
+    "options": [
+      "ignore",
+      "update_open",
+      "create_new"
+    ],
+    "labels": [
+      "忽略（保留原时间）",
+      "更新进行中会话",
+      "新建会话"
+    ],
+    "default": "update_open"
+  },
+  "orphan_morning_policy": {
+    "description": "孤立早安处理策略",
+    "type": "string",
+    "options": [
+      "warn_only",
+      "create_closed_session"
+    ],
+    "labels": [
+      "仅提醒",
+      "自动补全闭合会话"
+    ],
+    "default": "warn_only"
+  },
+  "auto_fill_default_hours": {
+    "description": "自动补全会话默认时长（小时）",
+    "type": "float",
+    "default": 7.5,
+    "min": 0.5,
+    "max": 24
+  },
+  "max_open_session_hours": {
+    "description": "进行中会话超时阈值（小时），超时自动计入 abandoned，不再闭合成超长睡眠",
+    "type": "int",
+    "default": 24,
+    "min": 1,
+    "max": 168
+  },
+  "reply_mode": {
+    "description": "早晚安事件回复模式",
+    "type": "string",
+    "options": [
+      "static",
+      "llm",
+      "mixed"
+    ],
+    "labels": [
+      "固定模板（随机池）",
+      "LLM 回复",
+      "混合（按概率走 LLM）"
+    ],
+    "default": "static"
+  },
+  "mixed_llm_chance": {
+    "description": "混合模式下走 LLM 的概率（0-1），其余走模板池；LLM 失败仍回退模板",
+    "type": "float",
+    "default": 0.5,
+    "min": 0,
+    "max": 1
+  },
+  "sleep_goal_hours": {
+    "description": "睡眠目标（小时），0 表示不启用；统计、分析与模板变量 {goal}/{goal_diff} 使用",
+    "type": "float",
+    "default": 0,
+    "min": 0,
+    "max": 24
+  },
+  "llm_provider_id": {
+    "description": "可选，早晚安回复与统计分析的专用模型 Provider ID，留空用当前会话模型",
+    "type": "string",
+    "default": ""
+  },
+  "llm_timeout_sec": {
+    "description": "LLM 调用超时秒数（事件回复最多取 15 秒）",
+    "type": "int",
+    "default": 60,
+    "min": 5,
+    "max": 300
+  },
+  "llm_system_prompt": {
+    "description": "LLM 系统提示词（早晚安回复、主动问候、分析共用）",
+    "type": "text",
+    "default": "你是温柔的陪伴者，只输出要发送的消息正文，不要解释，不要加引号。"
+  },
+  "llm_reply_prompt": {
+    "description": "早晚安事件回复的用户提示词，可用 {label} {name} {time} {date} {weekday} {sleep_hours} {goal} {goal_diff} {avg_sleep} {streak} {days}",
+    "type": "text",
+    "default": "用户刚刚对你说了一句{label}。当前称呼：{name}，现在时间：{time}。\n请用温柔、简短的话回一句{label}问候，不超过40字，只输出正文。"
+  },
+  "llm_analysis_prompt": {
+    "description": "统计分析的用户提示词，可用 {days} {closed} {avg_sleep_hours} {goal_hours} {top_users}",
+    "type": "text",
+    "default": "以下是某个会话近 {days} 天的作息统计：闭合会话 {closed} 次，平均睡眠 {avg_sleep_hours} 小时，睡眠目标 {goal_hours} 小时，最活跃用户 {top_users}。\n请用温暖简短的话做一句个性化点评，不超过60字，只输出点评正文。"
+  },
+  "static_morning": {
+    "description": "早安回复模板池，每行一条随机选用，# 开头忽略",
+    "hint": "可用变量：{name} {time} {date} {weekday} {sleep_hours} {goal} {goal_diff} {avg_sleep} {streak} {days} {scope}",
+    "type": "text",
+    "default": "早安呀，{name}～新的一天也要元气满满。\n早上好，{name}！今天的太阳也在等你起床呢。\n早呀，{name}，{weekday}也要顺顺利利。\n醒啦？早上好，{name}，记得先喝口水再忙。\n早安，{name}，愿你今天遇到的人都温柔。\n新的一天开始啦，{name}，慢慢来，不着急。\n早上好～{name}，今天也辛苦你好好照顾自己。\n早呀，{name}，希望今天的好消息比闹钟先到。"
+  },
+  "static_night": {
+    "description": "晚安回复模板池，每行一条随机选用，# 开头忽略",
+    "hint": "可用变量：{name} {time} {date} {weekday} {sleep_hours} {goal} {goal_diff} {avg_sleep} {streak} {days} {scope}",
+    "type": "text",
+    "default": "晚安，{name}，今天辛苦了，好好睡一觉。\n晚安啦，{name}，把烦心事都留在今天吧。\n该睡啦，{name}，明天醒来又是新的一天。\n晚安，{name}，愿你好梦一整晚。\n睡个好觉，{name}，今晚的星星替你值班。\n晚安呀，{name}，记得关灯盖好被子。\n一天结束啦，晚安，{name}，明天见。\n{name}，晚安，今晚什么都不用想，好好休息。"
+  },
+  "static_noon": {
+    "description": "午间回复模板池（午间主动问候的回退文案），每行一条随机选用，# 开头忽略",
+    "hint": "可用变量：{name} {time} {date} {weekday} {sleep_hours} {goal} {goal_diff} {avg_sleep} {streak} {days} {scope}",
+    "type": "text",
+    "default": "午安，{name}，记得吃午饭，也记得歇一会儿。\n中午好呀，{name}，忙到这儿就先停一停吧。\n午安～{name}，下午也请慢慢来。\n中午好，{name}，吃了吗？别饿着自己。\n午安，{name}，偷偷眯一会儿也不错。"
+  },
+  "greeting_enabled": {
+    "description": "定时主动问候总开关",
+    "type": "bool",
+    "default": false
+  },
+  "greeting_rules": {
+    "description": "主动问候规则列表。每条含 name、slot（morning/noon/evening）、base（HH:MM）、before/after（分钟）、prompt、可选 fallback（回退模板）、enabled；名称唯一且不含空格。留空使用内置早/午/晚三条默认规则",
+    "type": "list",
+    "default": [
+      {
+        "name": "早安",
+        "slot": "morning",
+        "base": "08:00",
+        "before": 30,
+        "after": 30,
+        "prompt": "发一条温暖的早安问候，不超过40字，只输出正文。",
+        "fallback": "",
+        "enabled": true
+      },
+      {
+        "name": "午安",
+        "slot": "noon",
+        "base": "12:30",
+        "before": 20,
+        "after": 20,
+        "prompt": "发一条轻松的午间问候，提醒吃午饭和休息，不超过40字，只输出正文。",
+        "fallback": "",
+        "enabled": true
+      },
+      {
+        "name": "晚安",
+        "slot": "evening",
+        "base": "23:00",
+        "before": 30,
+        "after": 30,
+        "prompt": "发一条温柔的晚安问候，不超过40字，只输出正文。",
+        "fallback": "",
+        "enabled": true
+      }
+    ]
+  },
+  "greeting_whitelist": {
+    "description": "接收定时主动问候的会话标识，用 /早晚安 会话 获取完整标识。留空不发",
+    "type": "list",
+    "default": []
+  },
+  "note_whitelist": {
+    "description": "允许在聊天里用 /早晚安记 的会话标识，用 /早晚安 会话 获取完整标识。留空表示不限制；面板写入不受此限",
+    "type": "list",
+    "default": []
+  },
+  "linker_enabled": {
+    "description": "只读联想：允许面板显示 memory_companion / livingmemory 存在状态。绝不写入记忆",
+    "type": "bool",
+    "default": false
+  },
+  "panel_token": {
+    "description": "面板写入口令（记一笔、修正/删除会话、删除记录）。留空不校验；设置后需在面板右上角填入同一口令",
+    "type": "string",
+    "default": ""
+  }
+}

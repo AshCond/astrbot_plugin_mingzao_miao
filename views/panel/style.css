@@ -1,0 +1,129 @@
+/* 早晚安~ 面板：黑灰毛玻璃 + 3 秒开屏动画。
+   毛玻璃仅用于静态卡片背景，不用全屏常驻动画，避免卡顿。 */
+:root{
+  --bg:#0c0d0f; --panel:rgba(28,30,34,.62); --panel-2:rgba(38,41,46,.55);
+  --line:rgba(255,255,255,.08); --txt:#e8e9ec; --sub:#9aa0a8;
+  --accent:#d9c27a; --accent-2:#8fa3b8; --ok:#7fbf9a; --warn:#c98f7a; --bad:#e07a6f;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);
+  font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+body{
+  background-image:
+    radial-gradient(900px 500px at 12% -5%,rgba(217,194,122,.08),transparent 60%),
+    radial-gradient(800px 500px at 95% 0%,rgba(143,163,184,.10),transparent 60%),
+    linear-gradient(160deg,#0b0c0e 0%,#121316 55%,#0c0d0f 100%);
+  min-height:100vh;
+}
+
+/* ── 开屏 3 秒动画，淡出即隐藏，不常驻 ───────────────── */
+.intro{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;
+  background:radial-gradient(600px 400px at 50% 45%,#1a1c20,#0a0b0d 70%);
+  animation:introFade 3s ease forwards;pointer-events:none}
+.intro-inner{text-align:center;animation:introRise .9s cubic-bezier(.2,.7,.2,1) both}
+.intro-logo{font-size:46px;letter-spacing:4px;font-weight:700}
+.intro-logo span{color:var(--accent)}
+.intro-sub{margin-top:12px;color:var(--sub);letter-spacing:2px;font-size:13px}
+.intro-bar{margin:26px auto 0;width:220px;height:3px;border-radius:3px;
+  background:rgba(255,255,255,.08);overflow:hidden}
+.intro-bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--accent-2));
+  animation:introBar 3s linear forwards}
+@keyframes introFade{0%,72%{opacity:1}100%{opacity:0;visibility:hidden}}
+@keyframes introRise{0%{opacity:0;transform:translateY(18px) scale(.98)}100%{opacity:1;transform:none}}
+@keyframes introBar{from{width:0}to{width:100%}}
+
+/* ── 布局 ───────────────────────────────────────────── */
+.topbar{position:sticky;top:0;z-index:20;display:flex;justify-content:space-between;
+  align-items:center;gap:10px;flex-wrap:wrap;padding:14px 26px;border-bottom:1px solid var(--line);
+  background:rgba(12,13,15,.55);backdrop-filter:blur(14px)}
+.brand{font-size:18px;font-weight:600;letter-spacing:1px}
+.brand em{font-style:normal;color:var(--sub);font-size:13px;margin-left:6px}
+.brand .dot{display:inline-block;width:9px;height:9px;border-radius:50%;
+  background:var(--accent);box-shadow:0 0 12px var(--accent);margin-right:6px}
+.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.tools input{min-width:120px;max-width:210px;flex:0 1 auto}
+.ver{color:var(--sub);font-size:12px}
+.wrap{max-width:1080px;margin:26px auto;padding:0 18px;display:grid;gap:14px}
+
+/* ── 毛玻璃卡片（静态 blur，可折叠） ────────────────── */
+.card{background:var(--panel);backdrop-filter:blur(16px);
+  border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  box-shadow:0 8px 30px rgba(0,0,0,.25)}
+.card>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;
+  padding:15px 18px;user-select:none}
+.card>summary::-webkit-details-marker{display:none}
+.card>summary:hover{background:rgba(255,255,255,.03)}
+.card>summary h2{font-size:15px;margin:0;font-weight:600;letter-spacing:1px}
+.card>summary .tag{font-size:11px;color:var(--sub);border:1px solid var(--line);
+  padding:2px 9px;border-radius:20px}
+.card .tag.gold{color:var(--accent);border-color:rgba(217,194,122,.35)}
+.card>summary small{color:var(--sub);font-weight:400;font-size:11px}
+.card[open] summary{border-bottom:1px solid var(--line)}
+.card>*:not(summary){margin:16px 18px}
+
+.btn{background:rgba(255,255,255,.06);color:var(--txt);border:1px solid var(--line);
+  border-radius:8px;padding:7px 14px;font-size:13px;cursor:pointer}
+.btn:hover{background:rgba(255,255,255,.12)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),#b9a25e);color:#1a1608;border:0;font-weight:600}
+.btn.mini{padding:3px 9px;font-size:12px;margin:0}
+.btn.danger{color:var(--bad);border-color:rgba(224,122,111,.35)}
+.hint{color:var(--sub);font-size:12px;margin:0 0 12px}
+.hint.warn{color:var(--warn)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+input{background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--txt);
+  border-radius:8px;padding:8px 10px;font-size:13px;min-width:140px;flex:1;outline:none}
+input:focus{border-color:var(--accent-2)}
+
+/* ── 概览 / 统计卡片 ────────────────────────────────── */
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;padding:16px}
+.kpi{background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:16px}
+.kpi .k-label{color:var(--sub);font-size:12px}
+.kpi .k-val{font-size:28px;font-weight:700;margin-top:6px}
+.kpi .k-val.accent{color:var(--accent)}
+
+/* ── 表格 ───────────────────────────────────────────── */
+.table{max-height:340px;overflow:auto;border-top:1px solid var(--line)}
+.table table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{position:sticky;top:0;background:rgba(20,22,25,.92);color:var(--sub);font-weight:500}
+td{color:var(--txt);max-width:320px;overflow:hidden;text-overflow:ellipsis}
+.pill{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;
+  background:rgba(127,191,154,.14);color:var(--ok)}
+.pill.ab{background:rgba(201,143,122,.16);color:var(--warn)}
+
+/* ── 日历热力图 ─────────────────────────────────────── */
+.calendar-head{display:flex;gap:10px;align-items:center;margin-bottom:12px;font-size:14px}
+.calendar{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.cal-cell{aspect-ratio:1;border-radius:8px;border:1px solid var(--line);
+  display:grid;place-items:center;font-size:12px;color:var(--sub);
+  background:rgba(255,255,255,.02)}
+.cal-head{font-size:11px;color:var(--sub);text-align:center;padding:2px 0}
+.cal-day{cursor:default}
+.l0{background:rgba(255,255,255,.03)}
+.calendar .l1{background:rgba(217,194,122,.18);color:#f3e7c4}
+.calendar .l2{background:rgba(217,194,122,.34);color:#fff}
+.calendar .l3{background:rgba(217,194,122,.55);color:#111}
+.capsule{margin-top:16px;padding:16px;border-radius:12px;
+  background:linear-gradient(135deg,rgba(217,194,122,.12),rgba(143,163,184,.08));
+  border:1px solid var(--line)}
+.capsule h3{margin:0 0 8px;color:var(--accent)}
+
+/* ── 推荐 ───────────────────────────────────────────── */
+.recs{display:grid;gap:10px}
+.rec{background:var(--panel-2);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.rec b{color:#f0f1f3}
+.rec p{margin:6px 0 0;color:var(--sub);font-size:13px;line-height:1.6}
+.tag{font-size:11px;color:var(--sub);border:1px solid var(--line);
+  padding:2px 8px;border-radius:10px}
+.tag.gold{color:var(--accent);border-color:rgba(217,194,122,.35)}
+.gold{color:var(--accent)}
+
+/* ── 轻提示 ─────────────────────────────────────────── */
+.toastwrap{position:fixed;right:18px;bottom:18px;z-index:100;display:grid;gap:8px}
+.toast{background:rgba(28,30,34,.94);border:1px solid var(--line);border-radius:10px;
+  padding:10px 14px;font-size:13px;color:var(--txt);max-width:320px;
+  transition:opacity .3s;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.toast.bad{border-color:rgba(224,122,111,.45);color:#ffd7d2}
+
+@media(max-width:640px){.wrap{margin:14px auto}.intro-logo{font-size:34px}
+  .topbar{padding:12px 14px}.card>*:not(summary){margin:12px 14px}}
