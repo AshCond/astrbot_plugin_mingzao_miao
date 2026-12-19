@@ -15,6 +15,18 @@
 >
 > ⚠️ 每次更新都有可能带来默认值变化，更新后请留意一下配置项~
 
+## v0.4.1 — 模型 Provider 改为下拉选择（2026-12-20）
+
+- **用户可观察**：配置页「回复与模板 → LLM 设置 → Provider」不再需要手填 ID，变成 AstrBot 原生 Provider 选择菜单，留空表示使用当前会话模型。
+- **改动**：`_conf_schema.json` 的 `reply.llm.provider_id` 增加 `"_special": "select_provider"`，描述同步为“专用模型 Provider，留空用当前会话模型”；运行时代码仍读同一个 `reply.llm.provider_id`，空值逻辑不变。
+- **原因**：旧字段是普通 string，用户必须手抄 Provider ID，容易填错；AstrBot 4.30.5 配置页支持 `_special: select_provider`，会动态读取当前 Provider 列表。
+- **理由**：沿用宿主原生选择器，不新增面板接口、不复制 Provider 列表，Provider 增删后菜单自动跟随；旧键 `llm_provider_id` 仍保留在隐藏兼容键里。
+- **边界**：只列出 `chat_completion` 类型 Provider；选空使用当前会话模型；旧配置里的 `llm_provider_id` 继续通过迁移和兜底读取，不需要手动改配置。
+
+### 测试
+
+- **测试**：完整 `python tests/test_all.py` —— RAN 87 / PASS 87 / FAIL 0 / ERR 0 / skipped 0（约 17 秒），无未运行部分。
+
 ## v0.4.0 — 自动发现发送目标、多目标广播与配置分组（2026-12-19）
 
 - **用户可观察**：定时问候不再要求先手填固定白名单。插件会记录每条收到的消息所在会话作为发送目标，白名单为空时自动覆盖最近活跃的群 / 私聊；面板和 `/早晚安 目标` 能看到目标、最近活跃、消息数、开关和上次错误。自动发现只覆盖机器人收到过消息的会话，不能凭空私聊没说过话的用户。

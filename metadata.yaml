@@ -13,7 +13,7 @@ desc: |
   · 黑灰毛玻璃面板，3 秒开屏动画，可折叠分区，支持会话筛选与会话修正
 
   联想但不绑定：可选读取 memory_companion / livingmemory 是否存在，绝不写入、绝不污染记忆；不装这两个也能完整使用。
-version: 0.4.0
+version: 0.4.1
 author: 娜莉灵
 repo: https://github.com/AshCond/astrbot_plugin_mingzao_miao
 astrbot_version: ">=4.27.5"

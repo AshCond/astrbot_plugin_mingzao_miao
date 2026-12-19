@@ -249,9 +249,10 @@
         "collapsed": true,
         "items": {
           "provider_id": {
-            "description": "可选，早晚安回复与统计分析的专用模型 Provider ID，留空用当前会话模型",
+            "description": "早晚安回复与统计分析的专用模型 Provider，留空用当前会话模型",
             "type": "string",
-            "default": ""
+            "default": "",
+            "_special": "select_provider"
           },
           "timeout_sec": {
             "description": "LLM 调用超时秒数（事件回复最多取 15 秒）",

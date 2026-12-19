@@ -162,7 +162,7 @@
 | `reply.mode` | `static` | `static` 模板池 / `llm` 模型 / `mixed` 按概率混合 |
 | `reply.mixed_llm_chance` | `0.5` | 混合模式走 LLM 的概率 0–1 |
 | `reply.static_morning` / `reply.static_night` / `reply.static_noon` | 多行默认池 | 早 / 晚 / 午回复模板，一行一条 |
-| `reply.llm.provider_id` | 空 | 专用模型 Provider ID，留空用当前会话模型 |
+| `reply.llm.provider_id` | 空 | 专用模型 Provider，配置页下拉选择，留空用当前会话模型 |
 | `reply.llm.timeout_sec` | `60` | LLM 调用超时秒数 |
 | `reply.llm.system_prompt` / `reply_prompt` / `analysis_prompt` | 内置默认 | LLM 系统、回复、分析提示词 |
 | `greeting.enabled` | `true`（新装） | 定时主动问候总开关；旧装保留原值 |

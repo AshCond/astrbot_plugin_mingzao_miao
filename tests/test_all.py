@@ -544,7 +544,7 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         self.store = LifeStore(Path(self.tmp.name))
         self.scheduler = None
         self.plugin = types.SimpleNamespace(
-            config={"panel_token": ""}, store=self.store, version="0.4.0",
+            config={"panel_token": ""}, store=self.store, version="0.4.1",
             scheduler=None, linker=None, plugin_name="astrbot_plugin_mingzao_miao",
         )
         self.api = pa.PanelApi(self.plugin, None)
@@ -561,7 +561,7 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         res = await self._call(self.api.h_overview())
         self.assertTrue(res["ok"])
         self.assertEqual(res["data"]["notes"], 1)
-        self.assertEqual(res["data"]["version"], "0.4.0")
+        self.assertEqual(res["data"]["version"], "0.4.1")
 
     async def test_heatmap_past_month(self):
         ts = datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc).timestamp()
@@ -1212,7 +1212,7 @@ class IntegrityTest(unittest.TestCase):
         meta = (ROOT / "metadata.yaml").read_text(encoding="utf-8")
         self.assertIn("name: astrbot_plugin_mingzao_miao", meta)
         self.assertIn("target: plugin_page", meta)
-        self.assertIn("version: 0.4.0", meta)
+        self.assertIn("version: 0.4.1", meta)
 
     def test_author_and_repo(self):
         import yaml
@@ -1249,6 +1249,9 @@ class IntegrityTest(unittest.TestCase):
         self.assertIn("auto_enabled", conf["greeting"]["items"])
         self.assertIn("quiet_hours", conf["greeting"]["items"])
         self.assertEqual(conf["advanced"]["items"]["log_retention_days"]["default"], 30)
+        provider = conf["reply"]["items"]["llm"]["items"]["provider_id"]
+        self.assertEqual(provider["type"], "string")
+        self.assertEqual(provider.get("_special"), "select_provider")
 
     def test_conf_types_supported(self):
         allowed = {"int", "float", "bool", "string", "text", "list",
@@ -1264,7 +1267,7 @@ class IntegrityTest(unittest.TestCase):
                     walk(item["items"], path + key + ".")
 
         walk(conf)
-        self.assertNotIn("select", (ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        self.assertNotIn('"type": "select"', (ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
 
     def test_panel_views_assets(self):
         view = ROOT / "views" / "panel"
@@ -1291,6 +1294,7 @@ class IntegrityTest(unittest.TestCase):
         self.assertIn("给后续改这个仓库的 AI 看", cl)
         self.assertIn("## v0.3.0", cl)
         self.assertIn("## v0.4.0", cl)
+        self.assertIn("## v0.4.1", cl)
         self.assertIn("用户可观察", cl)
         self.assertIn("测试", cl)
 
@@ -1309,8 +1313,8 @@ class IntegrityTest(unittest.TestCase):
             self.assertNotIn("record_external_memory", src)
 
     def test_version_consistency(self):
-        self.assertIn('__version__ = "0.4.0"', (ROOT / "__init__.py").read_text(encoding="utf-8"))
-        self.assertIn('CORE_VERSION = "0.4.0"',
+        self.assertIn('__version__ = "0.4.1"', (ROOT / "__init__.py").read_text(encoding="utf-8"))
+        self.assertIn('CORE_VERSION = "0.4.1"',
                       (ROOT / "mingzao" / "__init__.py").read_text(encoding="utf-8"))
 
 
@@ -1360,7 +1364,7 @@ sys.modules["astrbot.api.star"] = star
 sys.modules["astrbot.api.web"] = web
 sys.path.insert(0, r"ROOTPATH")
 import astrbot_plugin_mingzao_miao as pkg
-assert pkg.__version__ == "0.4.0", pkg.__version__
+assert pkg.__version__ == "0.4.1", pkg.__version__
 assert pkg.MingzaoMiaoPlugin is not None
 print("IMPORT_OK", pkg.__version__)
 '''.replace("ROOTPATH", str(ROOT.parent))

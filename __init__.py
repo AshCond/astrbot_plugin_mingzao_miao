@@ -2,7 +2,7 @@
 
 # 必须先定义版本，再导入 main；main.py 会 `from . import __version__`。
 # 顺序颠倒会造成循环导入（__init__ 尚未定义该名字，main 就去找它）。
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 from .main import MingzaoMiaoPlugin
 
