@@ -21,6 +21,7 @@ from astrbot.api.star import Context, Star
 from . import __version__
 from .mingzao import greeting as m_greeting
 from .mingzao import lifecycle as m_lifecycle
+from .mingzao.config import cfg_get, cfg_set, migrate_config_layout
 from .mingzao.linker import Linker
 from .mingzao.panel_api import PanelApi
 from .mingzao.store import LifeStore
@@ -103,18 +104,21 @@ class MingzaoMiaoPlugin(Star):
             self.config = {}
         self.plugin_name = PLUGIN_NAME
         self.version = __version__
-        self.tz = m_greeting.resolve_tz(str(self._cfg("timezone", "Asia/Shanghai")))
+        self.tz = m_greeting.resolve_tz(str(self._cfg("basic.timezone", "Asia/Shanghai")))
         self.data_dir = self._resolve_data_dir()
         self._db_existed = (self.data_dir / "mingzao_miao.db").exists()
         self.store = LifeStore(self.data_dir, self._boundary_hour(), tz=self.tz)
+        if migrate_config_layout(self.config, self.store, logger):
+            self._save_config()
+        self.tz = m_greeting.resolve_tz(str(self._cfg("basic.timezone", "Asia/Shanghai")))
         self.matcher = m_lifecycle.PatternMatcher(
-            str(self.config.get("good_morning_patterns", "")),
-            str(self.config.get("good_night_patterns", "")),
-            bool(self.config.get("ignore_case", True)),
+            str(self._cfg("trigger.good_morning_patterns", "")),
+            str(self._cfg("trigger.good_night_patterns", "")),
+            bool(self._cfg("trigger.ignore_case", True)),
         )
         self.lifecycle = m_lifecycle.Lifecycle(self.store, self.config)
         self.scheduler = m_greeting.GreetingScheduler(self.config, self.store)
-        self.linker = Linker(bool(self.config.get("linker_enabled", False)))
+        self.linker = Linker(bool(self._cfg("advanced.linker_enabled", False)))
         self.panel = PanelApi(self, logger)
         self._task: Optional[asyncio.Task] = None
         self._registered: List[str] = []
@@ -122,12 +126,17 @@ class MingzaoMiaoPlugin(Star):
         self._migrate_reply_pools()
 
     # ── 配置辅助 ──────────────────────────────────────────────────
-    def _cfg(self, key: str, default: Any) -> Any:
+    def _cfg(self, key: str, default: Any = None) -> Any:
         try:
-            v = self.config.get(key, default)
-            return default if v is None else v
+            return cfg_get(self.config, key, default)
         except Exception:
             return default
+
+    def _cfg_set(self, key: str, value: Any) -> None:
+        try:
+            cfg_set(self.config, key, value)
+        except Exception as exc:
+            logger.warning(f"[早晚安~] 配置写入失败 {key}: {exc}")
 
     def _save_config(self) -> None:
         save = getattr(self.config, "save_config", None)
@@ -157,16 +166,16 @@ class MingzaoMiaoPlugin(Star):
                 self.store.set_meta(MIGRATION_FLAG, "1")
                 return
             greeting = [
-                str(x).strip() for x in (self.config.get("greeting_whitelist") or [])
+                str(x).strip() for x in (self._cfg("greeting.whitelist", []) or [])
                 if str(x).strip()
             ]
             legacy = [
-                str(x).strip() for x in (self.config.get("note_whitelist") or [])
+                str(x).strip() for x in (self._cfg("advanced.note_whitelist", []) or [])
                 if str(x).strip()
             ]
             if not greeting and legacy:
-                self.config["greeting_whitelist"] = legacy
-                self.config["note_whitelist"] = []
+                self._cfg_set("greeting.whitelist", legacy)
+                self._cfg_set("advanced.note_whitelist", [])
                 self._save_config()
                 logger.info(f"[早晚安~] 已迁移旧白名单 {len(legacy)} 条到 greeting_whitelist")
             self.store.set_meta(MIGRATION_FLAG, "1")
@@ -183,11 +192,11 @@ class MingzaoMiaoPlugin(Star):
             if self.store.get_meta(REPLY_MIGRATION_FLAG) == "1":
                 return
             changed = False
-            if str(self.config.get("static_morning", "") or "").strip() == OLD_DEFAULT_MORNING:
-                self.config["static_morning"] = "\n".join(DEFAULT_MORNING_POOL)
+            if str(self._cfg("reply.static_morning", "") or "").strip() == OLD_DEFAULT_MORNING:
+                self._cfg_set("reply.static_morning", "\n".join(DEFAULT_MORNING_POOL))
                 changed = True
-            if str(self.config.get("static_night", "") or "").strip() == OLD_DEFAULT_NIGHT:
-                self.config["static_night"] = "\n".join(DEFAULT_NIGHT_POOL)
+            if str(self._cfg("reply.static_night", "") or "").strip() == OLD_DEFAULT_NIGHT:
+                self._cfg_set("reply.static_night", "\n".join(DEFAULT_NIGHT_POOL))
                 changed = True
             if changed:
                 self._save_config()
@@ -197,16 +206,16 @@ class MingzaoMiaoPlugin(Star):
             logger.warning(f"[早晚安~] 回复模板迁移失败: {exc}")
 
     def _enabled(self) -> bool:
-        return bool(self._cfg("enable", True))
+        return bool(self._cfg("basic.enable", True))
 
     def _boundary_hour(self) -> int:
         try:
-            return min(12, max(0, int(self._cfg("day_boundary_hour", 4))))
+            return min(12, max(0, int(self._cfg("basic.day_boundary_hour", 4))))
         except Exception:
             return 4
 
     def _tz_label(self) -> str:
-        name = str(self._cfg("timezone", "Asia/Shanghai") or "").strip()
+        name = str(self._cfg("basic.timezone", "Asia/Shanghai") or "").strip()
         return name or "本地"
 
     @staticmethod
@@ -293,8 +302,71 @@ class MingzaoMiaoPlugin(Star):
         except Exception:
             return False
 
+    # ── 目标发现 ──────────────────────────────────────────────────
+    @classmethod
+    def _target_info(cls, event: Any) -> Dict[str, str]:
+        umo = cls._umo(event)
+        if not umo:
+            return {}
+        gid = ""
+        try:
+            gid = str(event.get_group_id() or "")
+        except Exception:
+            gid = ""
+        user_id = cls._user(event)
+        parts = umo.split(":")
+        platform = parts[0] if len(parts) >= 2 else ""
+        msg_type = parts[1] if len(parts) >= 3 else ""
+        if gid or "Group" in msg_type:
+            scope_type = "group"
+        elif "Friend" in msg_type or "Private" in msg_type:
+            scope_type = "private"
+        else:
+            scope_type = "unknown"
+        return {
+            "umo": umo,
+            "platform": platform,
+            "scope_type": scope_type,
+            "group_id": gid,
+            "user_id": user_id,
+            "display_name": cls._display_name(event, user_id),
+        }
+
+    @classmethod
+    def _is_self_event(cls, event: Any) -> bool:
+        try:
+            sender = cls._user(event)
+            getter = getattr(event, "get_self_id", None)
+            if callable(getter):
+                me = str(getter() or "")
+                if me and sender and me == sender:
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _touch_target(self, event: Any) -> None:
+        if self._is_self_event(event):
+            return
+        info = self._target_info(event)
+        if not info:
+            return
+        try:
+            self.store.touch_target(**info)
+        except Exception as exc:
+            logger.debug(f"[早晚安~] 记录发送目标失败: {exc}")
+
     # ── 生命周期 ──────────────────────────────────────────────────
     async def initialize(self) -> None:
+        try:
+            self.store.recover_outbox()
+            self.store.expire_outbox()
+        except Exception:
+            pass
+        try:
+            self.store.prune_send_logs(int(self._cfg("advanced.log_retention_days", 30) or 0))
+        except Exception:
+            pass
         self.scheduler.rebuild()
         self._registered = self.panel.register(self.context)
         self._task = asyncio.create_task(self._loop())
@@ -331,8 +403,33 @@ class MingzaoMiaoPlugin(Star):
                     logger.warning(f"[早晚安~] 超时会话巡检出错: {exc}")
                 if not self.scheduler.enabled:
                     continue
-                for plan in self.scheduler.due():
-                    await self._send_greeting(plan)
+                if self.scheduler.in_quiet_hours():
+                    continue
+                try:
+                    self.store.expire_outbox()
+                except Exception:
+                    pass
+                due = self.scheduler.due()
+                if not due:
+                    continue
+                limit = self.scheduler.daily_max_sends()
+                sent_today = 0
+                if limit > 0:
+                    try:
+                        sent_today = self.store.count_successful_sends(self.store.day_key())
+                    except Exception:
+                        sent_today = 0
+                    if sent_today >= limit:
+                        logger.info(f"[早晚安~] 今日发送已达上限 {limit}，跳过本轮")
+                        continue
+                for plan in due:
+                    if limit > 0 and sent_today >= limit:
+                        break
+                    if await self._send_greeting(plan):
+                        sent_today += 1
+                    interval = self.scheduler.send_interval_ms()
+                    if interval > 0:
+                        await asyncio.sleep(interval / 1000.0)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -347,8 +444,8 @@ class MingzaoMiaoPlugin(Star):
 
     def _template_pool(self, kind: str) -> List[str]:
         """从配置读取模板池：每行一条，# 开头忽略；为空时用内置默认池。"""
-        key = {"morning": "static_morning", "night": "static_night",
-               "noon": "static_noon"}.get(kind, "static_morning")
+        key = {"morning": "reply.static_morning", "night": "reply.static_night",
+               "noon": "reply.static_noon"}.get(kind, "reply.static_morning")
         raw = str(self._cfg(key, "") or "")
         out: List[str] = []
         for line in raw.splitlines():
@@ -380,7 +477,7 @@ class MingzaoMiaoPlugin(Star):
 
     def _goal_hours(self) -> float:
         try:
-            val = float(self._cfg("sleep_goal_hours", 0) or 0)
+            val = float(self._cfg("stats.sleep_goal_hours", 0) or 0)
         except Exception:
             return 0.0
         if val != val:  # NaN
@@ -388,15 +485,15 @@ class MingzaoMiaoPlugin(Star):
         return max(0.0, min(24.0, val))
 
     def _llm_system_prompt(self) -> str:
-        return str(self._cfg("llm_system_prompt", DEFAULT_LLM_SYSTEM) or DEFAULT_LLM_SYSTEM)
+        return str(self._cfg("reply.llm.system_prompt", DEFAULT_LLM_SYSTEM) or DEFAULT_LLM_SYSTEM)
 
     def _use_llm_now(self) -> bool:
-        mode = str(self._cfg("reply_mode", "static")).lower()
+        mode = str(self._cfg("reply.mode", "static")).lower()
         if mode == "llm":
             return True
         if mode == "mixed":
             try:
-                chance = float(self._cfg("mixed_llm_chance", 0.5))
+                chance = float(self._cfg("reply.mixed_llm_chance", 0.5))
             except Exception:
                 chance = 0.5
             chance = max(0.0, min(1.0, chance))
@@ -506,10 +603,10 @@ class MingzaoMiaoPlugin(Star):
         label = "晚安" if kind == "night" else "早安"
         pvals = dict(values)
         pvals["label"] = label
-        prompt_tpl = str(self._cfg("llm_reply_prompt", DEFAULT_LLM_REPLY) or DEFAULT_LLM_REPLY)
+        prompt_tpl = str(self._cfg("reply.llm.reply_prompt", DEFAULT_LLM_REPLY) or DEFAULT_LLM_REPLY)
         prompt = self._render_template(prompt_tpl, pvals)
         try:
-            timeout = min(float(self._cfg("llm_timeout_sec", 60)), 15.0)
+            timeout = min(float(self._cfg("reply.llm.timeout_sec", 60)), 15.0)
             text = await self._llmText(
                 prompt,
                 system_prompt=self._llm_system_prompt(),
@@ -521,8 +618,24 @@ class MingzaoMiaoPlugin(Star):
             text = ""
         return text or self._pick_template(kind, values)
 
-    async def _send_greeting(self, plan: Any) -> None:
-        """主动发送一条问候；生成失败则按规则 slot 回退模板池。"""
+    async def _send_greeting(self, plan: Any) -> bool:
+        """主动发送一条问候；生成失败回退模板；结果写审计日志与持久化队列。"""
+        trigger = str(getattr(plan, "trigger", "scheduled") or "scheduled")
+        day = str(getattr(plan, "day", "") or self.store.day_key())
+        force = bool(getattr(plan, "force", False))
+        if not force:
+            try:
+                if self.store.has_sent(plan.scope, plan.rule, day):
+                    plan.used = True
+                    if trigger != "scheduled":
+                        self.store.add_send_log(
+                            plan.scope, plan.rule, day, trigger, "skipped",
+                            attempt=max(1, int(getattr(plan, "attempts", 0)) + 1),
+                            error="今日已发送",
+                        )
+                    return trigger == "scheduled"
+            except Exception:
+                pass
         text = ""
         rule_cfg = self.scheduler.rule_of(plan.rule) or {}
         try:
@@ -551,20 +664,57 @@ class MingzaoMiaoPlugin(Star):
             fb = str(rule_cfg.get("fallback") or "").strip()
             text = self._render_template(fb, values) if fb else self._pick_template(kind, values)
         ok = False
-        try:
-            sender = getattr(self.context, "send_message", None)
-            if callable(sender):
+        error = ""
+        attempt = max(1, int(getattr(plan, "attempts", 0)) + 1)
+        started = time.time()
+        sender = getattr(self.context, "send_message", None)
+        if callable(sender):
+            try:
                 result = await sender(plan.scope, MessageChain().message(text))
                 ok = result is not False
-            else:
-                logger.warning("[早晚安~] 宿主没有 send_message，无法主动发送")
-        except Exception as exc:
-            logger.warning(f"[早晚安~] 主动发送失败 {plan.scope}: {exc}")
-        if ok:
-            if not self.scheduler.mark_sent(plan):
-                logger.info(f"[早晚安~] {plan.rule} 今日已发送过 {plan.scope}，不再重复记录")
+                if not ok:
+                    error = "send_message 返回 False"
+            except Exception as exc:
+                error = str(exc) or exc.__class__.__name__
+                logger.warning(f"[早晚安~] 主动发送失败 {plan.scope}: {error}")
         else:
-            self.scheduler.mark_failed(plan)
+            error = "宿主没有 send_message"
+            logger.warning("[早晚安~] 宿主没有 send_message，无法主动发送")
+        latency_ms = int((time.time() - started) * 1000)
+        if ok:
+            dedup = False
+            try:
+                dedup = self.scheduler.mark_sent(plan)
+            except Exception as exc:
+                logger.warning(f"[早晚安~] 发送成功但写去重失败: {exc}")
+            try:
+                self.store.add_send_log(
+                    plan.scope, plan.rule, day, trigger, "success",
+                    attempt=attempt, message=text, latency_ms=latency_ms,
+                    provider=str(self._cfg("reply.llm.provider_id", "") or ""),
+                )
+            except Exception as exc:
+                logger.warning(f"[早晚安~] 写发送日志失败: {exc}")
+            try:
+                self.store.mark_target_greeted(plan.scope)
+            except Exception:
+                pass
+            if not dedup:
+                logger.info(f"[早晚安~] {plan.rule} 今日已发送过 {plan.scope}，不再重复记录")
+            return True
+        try:
+            self.store.add_send_log(
+                plan.scope, plan.rule, day, trigger, "failed",
+                attempt=attempt, error=error, message=text, latency_ms=latency_ms,
+            )
+        except Exception as exc:
+            logger.warning(f"[早晚安~] 写失败日志失败: {exc}")
+        try:
+            self.store.mark_target_error(plan.scope, error)
+        except Exception:
+            pass
+        self.scheduler.mark_failed(plan, error=error)
+        return False
 
     # ── LLM ───────────────────────────────────────────────────────
     async def _llmText(self, prompt: str, system_prompt: str = "",
@@ -572,7 +722,7 @@ class MingzaoMiaoPlugin(Star):
                        timeout: Optional[float] = None) -> str:
         """取指定 Provider（llm_provider_id）或当前会话 Provider 生成文本。"""
         provider = None
-        provider_id = str(self._cfg("llm_provider_id", "") or "").strip()
+        provider_id = str(self._cfg("reply.llm.provider_id", "") or "").strip()
         if provider_id:
             getter = getattr(self.context, "get_provider_by_id", None)
             if callable(getter):
@@ -610,7 +760,7 @@ class MingzaoMiaoPlugin(Star):
             else:
                 prompt = f"{system_prompt}\n\n{prompt}"
         try:
-            total = float(self._cfg("llm_timeout_sec", 60))
+            total = float(self._cfg("reply.llm.timeout_sec", 60))
         except Exception:
             total = 60.0
         if timeout is not None:
@@ -625,6 +775,7 @@ class MingzaoMiaoPlugin(Star):
     async def on_message(self, event: AstrMessageEvent) -> None:
         if not self._enabled():
             return
+        self._touch_target(event)
         try:
             text = str(getattr(event, "message_str", "") or "")
             det = self.matcher.detect(text)
@@ -675,13 +826,13 @@ class MingzaoMiaoPlugin(Star):
             yield event.plain_result("用法：/早晚安记 今天想记的一句话")
             return
         if not self._note_allowed(event):
-            yield event.plain_result("这个会话不在随手记白名单里（配置项 note_whitelist）。")
+            yield event.plain_result("这个会话不在随手记白名单里（配置项 高级 → 随手记白名单）。")
             return
         row = self.store.add_note(self._scope(event), self._user(event), content)
         yield event.plain_result(f"记下了（{row['day_key']}）：{content}")
 
     def _note_allowed(self, event: Any) -> bool:
-        raw = self._cfg("note_whitelist", [])
+        raw = self._cfg("advanced.note_whitelist", [])
         items = [str(x).strip() for x in (raw or []) if str(x).strip()]
         if not items:
             return True
@@ -695,6 +846,149 @@ class MingzaoMiaoPlugin(Star):
             return max(1, min(3650, int(text)))
         return default
 
+    def _targets_text(self, page: int = 1, page_size: int = 15) -> str:
+        rows = self.store.list_targets(limit=500)
+        counts = self.store.target_counts()
+        total = len(rows)
+        page = max(1, int(page))
+        start = (page - 1) * page_size
+        lines = [
+            f"发送目标 {counts['total']} 个（启用 {counts['enabled']}，群 {counts['groups']}，私聊 {counts['private']}）"
+        ]
+        if not rows:
+            lines.append("还没有记录到会话。任意群或私聊发一条消息后会自动出现。")
+            return "\n".join(lines)
+        for idx, row in enumerate(rows[start:start + page_size], start=start + 1):
+            kind = {"group": "群", "private": "私聊"}.get(str(row.get("scope_type")), "未知")
+            state = "开" if row.get("enabled") else "关"
+            try:
+                last = datetime.fromtimestamp(float(row.get("last_seen") or 0), self.tz).strftime("%m-%d %H:%M")
+            except Exception:
+                last = "—"
+            name = row.get("display_name") or row.get("user_id") or "-"
+            lines.append(
+                f"{idx}. [{state}] {kind} {name} · 消息 {row.get('message_count', 0)} · 最近 {last}\n"
+                f"   {row.get('umo', '')}"
+            )
+        if total > start + page_size:
+            lines.append(f"还有 {total - start - page_size} 个，用 /早晚安 目标 {page + 1} 翻页，或打开面板查看。")
+        return "\n".join(lines)
+
+    def diagnose(self) -> Dict[str, Any]:
+        sender = getattr(self.context, "send_message", None)
+        provider_ok = False
+        try:
+            getter = getattr(self.context, "get_using_provider", None)
+            provider_ok = bool(callable(getter) and getter())
+        except Exception:
+            provider_ok = False
+        data: Dict[str, Any] = {
+            "version": self.version,
+            "enabled": self._enabled(),
+            "greeting_enabled": bool(self.scheduler.enabled),
+            "auto_enabled": bool(self.scheduler.auto_enabled()),
+            "targets": self.store.target_counts(),
+            "outbox": self.store.outbox_counts(),
+            "recent": self.store.send_log_counts(days=1),
+            "send_message": callable(sender),
+            "provider": provider_ok,
+            "quiet_hours": self.scheduler.quiet_hours(),
+            "daily_max_sends": self.scheduler.daily_max_sends(),
+            "send_interval_ms": self.scheduler.send_interval_ms(),
+            "next_greeting": self.scheduler.next_plan_text() if self.scheduler.enabled else "未开启",
+            "last_errors": self.store.list_send_logs(status="failed", limit=5),
+        }
+        return data
+
+    def diagnose_text(self) -> str:
+        d = self.diagnose()
+        t = d["targets"]
+        o = d["outbox"]
+        r = d["recent"]
+        lines = [
+            f"早晚安~ 诊断 v{d['version']}",
+            f"插件总开关：{'开' if d['enabled'] else '关'}",
+            f"定时问候：{'开' if d['greeting_enabled'] else '关'}（自动发现：{'开' if d['auto_enabled'] else '关'}）",
+            f"目标：{t['total']}（启用 {t['enabled']}，群 {t['groups']}，私聊 {t['private']}）",
+            f"下一条：{d['next_greeting']}",
+            f"发送间隔：{d['send_interval_ms']}ms · 每日上限：{d['daily_max_sends'] or '不限'} · 静默时段：{d['quiet_hours'] or '未设置'}",
+            f"宿主 send_message：{'可用' if d['send_message'] else '不可用'}",
+            f"Provider：{'可用' if d['provider'] else '不可用'}",
+            f"今日发送：成功 {r['success']} · 失败 {r['failed']} · 跳过 {r['skipped']}",
+            f"队列：待发 {o['pending']} · 发送中 {o['sending']} · 失败 {o['failed']} · 已发 {o['sent']}",
+        ]
+        errors = d.get("last_errors") or []
+        if errors:
+            lines.append("最近失败：")
+            for row in errors[:3]:
+                lines.append(f"  {row.get('rule')} → {row.get('scope')} · {row.get('error') or '未知错误'}")
+        return "\n".join(lines)
+
+    def set_target_enabled(self, umo: str, enabled: bool) -> bool:
+        umo = str(umo or "").strip()
+        if not umo:
+            return False
+        changed = False
+        try:
+            changed = self.store.set_target_enabled(umo, enabled)
+        except Exception:
+            changed = False
+        cur = [str(x).strip() for x in (self._cfg("greeting.whitelist", []) or []) if str(x).strip()]
+        if enabled:
+            if umo not in cur:
+                cur.append(umo)
+                changed = True
+        else:
+            if umo in cur:
+                cur.remove(umo)
+                changed = True
+        self._cfg_set("greeting.whitelist", cur)
+        if changed:
+            self._save_config()
+        try:
+            self.scheduler.rebuild()
+        except Exception:
+            pass
+        return changed
+
+    async def _broadcast_greetings(self, kind: str, force: bool = False) -> Dict[str, int]:
+        rule = "晚安" if kind == "night" else "早安"
+        day = self.store.day_key()
+        targets = self.scheduler.targets()
+        result = {"total": len(targets), "sent": 0, "skipped": 0, "failed": 0}
+        interval = self.scheduler.send_interval_ms()
+        for umo in targets:
+            if not force:
+                try:
+                    if self.store.has_sent(umo, rule, day):
+                        result["skipped"] += 1
+                        continue
+                except Exception:
+                    pass
+            plan = m_greeting.Plan(
+                scope=umo, rule=rule, fire_at=time.time(), window_end=0,
+                day=day, trigger="manual", force=bool(force),
+            )
+            ok = await self._send_greeting(plan)
+            if ok:
+                result["sent"] += 1
+            else:
+                result["failed"] += 1
+            if interval > 0:
+                await asyncio.sleep(interval / 1000.0)
+        return result
+
+    def retry_failed(self) -> int:
+        try:
+            count = self.store.requeue_failed_outbox(day_key=self.store.day_key())
+        except Exception:
+            count = 0
+        try:
+            self.scheduler.rebuild()
+        except Exception:
+            pass
+        return count
+
     async def _dispatch(self, event: AstrMessageEvent, sub: str):
         parts = sub.split()
         cmd = parts[0]
@@ -707,7 +1001,7 @@ class MingzaoMiaoPlugin(Star):
                 yield event.plain_result("用法：/早晚安记 今天想记的一句话")
                 return
             if not self._note_allowed(event):
-                yield event.plain_result("这个会话不在随手记白名单里（配置项 note_whitelist）。")
+                yield event.plain_result("这个会话不在随手记白名单里（配置项 高级 → 随手记白名单）。")
                 return
             row = self.store.add_note(self._scope(event), self._user(event), content)
             yield event.plain_result(f"记下了（{row['day_key']}）：{content}")
@@ -725,7 +1019,8 @@ class MingzaoMiaoPlugin(Star):
                 f"连续记录 {streak} 天 · 累计 {total_days} 天 · 睡眠目标 {goal_text}\n"
                 f"时区：{self._tz_label()} · 日界线：{self._boundary_hour()} 点\n"
                 f"定时问候：{'开' if self.scheduler.enabled else '关'}（{next_text}）\n"
-                f"回复模式：{self._cfg('reply_mode', 'static')}\n"
+                f"自动发现：{'开' if self.scheduler.auto_enabled() else '关'} · 目标 {self.store.target_counts()['enabled']} 个\n"
+                f"回复模式：{self._cfg('reply.mode', 'static')}\n"
                 f"联想探测：{'开（只读）' if self.linker.enabled else '关'}"
             )
         elif cmd in ("统计", "stats"):
@@ -757,6 +1052,73 @@ class MingzaoMiaoPlugin(Star):
                 yield event.plain_result("需要管理员权限")
                 return
             yield event.plain_result(self._toggle_whitelist(event, False))
+        elif cmd in ("目标", "targets"):
+            if not self._is_admin(event):
+                yield event.plain_result("需要管理员权限")
+                return
+            page = int(rest) if rest.strip().isdigit() else 1
+            yield event.plain_result(self._targets_text(page))
+        elif cmd in ("广播", "broadcast"):
+            if not self._is_admin(event):
+                yield event.plain_result("需要管理员权限")
+                return
+            kind = "night" if "晚" in rest else "morning"
+            force = "强制" in rest
+            confirmed = "确认" in rest
+            targets = self.scheduler.targets()
+            label = "晚安" if kind == "night" else "早安"
+            if not targets:
+                yield event.plain_result("没有可发送的目标。先在群里或私聊里说句话，让插件记录会话。")
+                return
+            if not confirmed:
+                yield event.plain_result(
+                    f"将向 {len(targets)} 个目标发送{label}（今日已发过的默认跳过"
+                    f"{'，已选择强制重发' if force else ''}）。\n"
+                    f"回复 /早晚安 广播 {'晚' if kind == 'night' else '早'} 确认 执行。"
+                )
+                return
+            result = await self._broadcast_greetings(kind, force=force)
+            yield event.plain_result(
+                f"广播完成：目标 {result['total']} · 成功 {result['sent']} · "
+                f"跳过 {result['skipped']} · 失败 {result['failed']}"
+            )
+        elif cmd in ("发送记录", "sendlogs", "logs"):
+            if not self._is_admin(event):
+                yield event.plain_result("需要管理员权限")
+                return
+            days = self._parse_days(rest, default=1)
+            logs = self.store.list_send_logs(days=days, limit=20)
+            counts = self.store.send_log_counts(days=days)
+            if not logs:
+                yield event.plain_result(f"近 {days} 天没有发送记录。")
+                return
+            lines = [
+                f"近 {days} 天发送：成功 {counts['success']} · 失败 {counts['failed']} · 跳过 {counts['skipped']}"
+            ]
+            for row in logs:
+                try:
+                    when = datetime.fromtimestamp(float(row.get("created_at") or 0), self.tz).strftime("%m-%d %H:%M")
+                except Exception:
+                    when = "—"
+                state = {"success": "成功", "failed": "失败", "skipped": "跳过"}.get(
+                    str(row.get("status")), str(row.get("status"))
+                )
+                line = f"  {when} {state} {row.get('rule')} → {row.get('scope')}"
+                if row.get("error"):
+                    line += f" · {row.get('error')}"
+                lines.append(line)
+            yield event.plain_result("\n".join(lines))
+        elif cmd in ("诊断", "diagnose", "doctor"):
+            if not self._is_admin(event):
+                yield event.plain_result("需要管理员权限")
+                return
+            yield event.plain_result(self.diagnose_text())
+        elif cmd in ("重试", "retry"):
+            if not self._is_admin(event):
+                yield event.plain_result("需要管理员权限")
+                return
+            count = self.retry_failed()
+            yield event.plain_result(f"已把 {count} 条失败任务放回队列。")
         elif cmd in ("年轮卡", "capsule"):
             now = datetime.now(self.tz) if self.tz else datetime.now()
             c = self.store.monthly_capsule(now.year, now.month, scope=self._scope(event))
@@ -848,17 +1210,42 @@ class MingzaoMiaoPlugin(Star):
         if not umo:
             return "拿不到会话标识，无法加入白名单"
         cur = [
-            str(x).strip() for x in (self.config.get("greeting_whitelist") or [])
+            str(x).strip() for x in (self._cfg("greeting.whitelist", []) or [])
             if str(x).strip()
         ]
-        if add and umo not in cur:
-            cur.append(umo)
-        elif not add and umo in cur:
-            cur.remove(umo)
-        self.config["greeting_whitelist"] = cur
-        self._save_config()
+        changed = False
+        if add:
+            if umo not in cur:
+                cur.append(umo)
+                changed = True
+            info = self._target_info(event)
+            if info:
+                try:
+                    self.store.touch_target(**info)
+                except Exception:
+                    pass
+            try:
+                if self.store.get_target(umo):
+                    changed = self.store.set_target_enabled(umo, True) or changed
+            except Exception:
+                pass
+            if not bool(self._cfg("greeting.enabled", False)):
+                self._cfg_set("greeting.enabled", True)
+                changed = True
+        else:
+            if umo in cur:
+                cur.remove(umo)
+                changed = True
+            try:
+                if self.store.get_target(umo):
+                    changed = self.store.set_target_enabled(umo, False) or changed
+            except Exception:
+                pass
+        self._cfg_set("greeting.whitelist", cur)
+        if changed:
+            self._save_config()
         self.scheduler.rebuild()
-        return f"已{'加入' if add else '移出'}问候白名单：{umo}"
+        return f"已{'加入' if add else '移出'}问候白名单{'并开启定时问候' if add else '并关闭该目标'}：{umo}"
 
     async def _analysis_text(self, stats: Dict[str, Any], days: int,
                              umo: Optional[str] = None) -> str:
@@ -881,7 +1268,7 @@ class MingzaoMiaoPlugin(Star):
                 "top_users": stats.get("top_users", [])[:3],
             }
             prompt_tpl = str(
-                self._cfg("llm_analysis_prompt", DEFAULT_LLM_ANALYSIS)
+                self._cfg("reply.llm.analysis_prompt", DEFAULT_LLM_ANALYSIS)
                 or DEFAULT_LLM_ANALYSIS
             )
             prompt = self._render_template(prompt_tpl, pvals)
@@ -902,7 +1289,12 @@ class MingzaoMiaoPlugin(Star):
             "  /早晚安 分析 [天]   LLM 个性化分析\n"
             "  /早晚安 记录 [天]   最近 N 天每日摘要（默认7天）\n"
             "  /早晚安 年轮卡      本月生活年轮卡\n"
-            "  /早晚安 开启|关闭   管理员：加入/移出问候白名单\n"
+            "  /早晚安 开启|关闭   管理员：加入/移出问候白名单并开关当前目标\n"
+            "  /早晚安 目标 [页]   管理员：查看自动发现的发送目标\n"
+            "  /早晚安 广播 早|晚 [强制] 管理员：向全部目标群发（需再发 确认）\n"
+            "  /早晚安 发送记录 [天]     管理员：查看发送成功/失败记录\n"
+            "  /早晚安 诊断        管理员：检查开关、目标、Provider 和队列\n"
+            "  /早晚安 重试        管理员：把今日失败任务放回队列\n"
             "  /早晚安 修正 <ID> <小时>   管理员：修正会话睡眠时长\n"
             "  /早晚安 删除会话 <ID>      管理员：删除一条会话\n"
             "  /早晚安 删除记录 <ID>      管理员：删除一条随手记\n"

@@ -15,6 +15,54 @@
 >
 > ⚠️ 每次更新都有可能带来默认值变化，更新后请留意一下配置项~
 
+## v0.4.0 — 自动发现发送目标、多目标广播与配置分组（2026-12-19）
+
+- **用户可观察**：定时问候不再要求先手填固定白名单。插件会记录每条收到的消息所在会话作为发送目标，白名单为空时自动覆盖最近活跃的群 / 私聊；面板和 `/早晚安 目标` 能看到目标、最近活跃、消息数、开关和上次错误。自动发现只覆盖机器人收到过消息的会话，不能凭空私聊没说过话的用户。
+- **改动**：新增 `targets` 表与 `LifeStore.touch_target/list_targets/set_target_enabled`；`main.py` 在 `on_message` 入口调用 `_touch_target`，不依赖早晚安关键词；`GreetingScheduler.targets()` 合并白名单、自动发现目标并扣除黑名单，按 `greeting.auto.include_groups/include_private/active_days/max_targets/min_messages` 过滤；`GreetingScheduler.rebuild()` 改为遍历 `targets()`。
+- **原因**：旧版 `greeting_whitelist` 为空时生成 0 条计划，且只能手填 UMO，导致“没配固定用户就完全不发”。
+- **理由**：在消息入口记录目标不增加用户操作，白名单保留作为固定目标，自动发现按活跃度和数量上限控制范围，避免无限制群发。
+- **边界**：升级时旧白名单为空则 `greeting.auto_enabled=true`，非空则迁移为 `false` 保持旧行为；旧配置总开关保持原值，新装默认打开。目标只能从收到过消息的会话产生，平台主动消息限制仍然存在。
+
+- **用户可观察**：管理员可用 `/早晚安 广播 早|晚` 先看目标数，再发 `确认` 向全部目标发送；默认跳过今日已发送目标，加 `强制` 才重发。发送串行限速，默认每条间隔 1.5 秒，广播结果计入发送日志。
+- **改动**：新增 `_broadcast_greetings`、`/早晚安 广播` 两步确认、`/早晚安 发送记录`、`/早晚安 诊断`、`/早晚安 重试`；`_send_greeting` 支持 `trigger=manual`、`force` 并返回发送结果；面板新增广播预览 / 确认、目标管理、发送记录、诊断接口。
+- **原因**：旧版只有白名单逐个发，没有批量入口、确认步骤和发送结果汇总。
+- **理由**：两步确认和限速避免误触刷屏，广播与定时发送共用同一套发送与日志逻辑，失败可追溯。
+- **边界**：广播只发给 `targets()` 当前选中的目标；没有目标时直接提示；平台限流或主动消息限制会导致失败并写入日志。
+
+- **用户可观察**：发送失败不再只存在内存里。每次尝试写入 `send_logs`，记录目标、规则、触发方式、状态、尝试次数、错误、耗时和正文；计划发送写入 `greeting_outbox`，插件重启后窗口内继续重试，超过窗口标记失败不补发。面板「发送记录」可按今天 / 近 7 天 / 近 30 天和状态筛选，「重试失败任务」或 `/早晚安 重试` 可把今日失败任务放回队列。
+- **改动**：新增 `greeting_outbox`、`send_logs` 表及 `enqueue_greeting/mark_outbox_*/recover_outbox/expire_outbox/requeue_failed_outbox/add_send_log/list_send_logs`；`GreetingScheduler.rebuild()` 恢复队列中的重试次数和下次重试时间；`_send_greeting` 成功 / 失败都落日志并更新目标状态；`initialize()` 恢复卡在 sending 的任务并清理过期队列；`greeting.retry.max_attempts/interval_sec` 可配。
+- **原因**：旧版 `sends` 只记录成功，`mark_failed` 只在内存里重试，重启即丢，无法回答“昨晚到底发没发、为什么没发”。
+- **理由**：队列和日志都落在本插件 SQLite，不引入外部依赖；成功去重仍由 `sends` 负责，日志和队列只做审计与恢复。
+- **边界**：超过发送窗口不补发；`greeting.daily_max_sends` 达上限时跳过本轮；日志按 `advanced.log_retention_days` 清理，0 为永久保留。
+
+- **用户可观察**：插件配置页从 30 多个平铺项改为「基础 / 定时问候 / 回复与模板 / 触发识别与作息 / 统计 / 高级与安全」六个可折叠分组；定时问候关闭时规则、重试、自动发现等子项隐藏；自动发现关闭时自动范围隐藏；回复模式不是 mixed 时混合概率隐藏；插件总开关关闭时除基础外分组隐藏。
+- **改动**：重写 `_conf_schema.json`，使用 AstrBot 的 `type: "object"`、`collapsed` 和字段 `condition`；旧平铺键继续留在 schema 中并标记 `invisible: true`；新增 `mingzao/config.py` 的 `cfg_get/cfg_set/migrate_config_layout`，启动时一次性把旧键搬进分组并写入 `meta.config_layout_v2` 标记；所有代码改读分组路径，旧键兜底。
+- **原因**：旧 schema 平铺 30 多个键，且 AstrBot 加载配置时会删除 schema 里不存在的键；直接改成嵌套会在插件迁移前丢旧值。
+- **理由**：隐藏旧键让宿主保留旧值，迁移后再用新路径；`cfg_set` 同步旧键，插件写入的值降级后仍可读；配置页手动修改的分组值旧版读不到。分组和条件显示在 AstrBot 4.30.5 验证可用。
+- **边界**：更低版本若不支持 `condition` / `collapsed`，会退化成分组全部展开，配置仍可读写；旧平铺键在迁移完成并稳定一个版本后再考虑删除。
+
+- **用户可观察**：新增发送频率保护：`greeting.send_interval_ms` 控制多目标间隔，`greeting.daily_max_sends` 控制每日成功发送上限，`greeting.quiet_hours` 控制定时问候静默时段；自动发现可按群聊 / 私聊、最近活跃天数、最少消息数、最多目标数过滤，`greeting.blacklist` 做硬排除。
+- **改动**：`GreetingScheduler` 新增 `send_interval_ms/daily_max_sends/quiet_hours/in_quiet_hours`；主循环在静默时段跳过定时发送，在每日上限达到后停止本轮；`_broadcast_greetings` 与主循环共用间隔配置。
+- **原因**：自动发现和多目标广播打开后，如果没有限速和上限，容易在多个群刷屏或触发平台限流。
+- **理由**：限速放在发送循环而不是单个平台适配器里，所有平台统一生效；静默时段只限制定时问候，管理员手动广播仍可执行。
+- **边界**：`daily_max_sends` 按 `send_logs` 成功数计算；`quiet_hours` 只跳过窗口内的定时发送，不会把已过期计划补发。
+
+- **用户可观察**：`/早晚安 开启` 现在会同时把当前会话加入白名单、启用该目标并打开定时问候总开关；`/早晚安 关闭` 会移出白名单并关闭该目标，自动模式下也不会再发。面板目标开关与命令共用同一份持久化状态。
+- **改动**：`_toggle_whitelist` 改写 `greeting.whitelist` 和 `targets.enabled`，并同步旧键；面板 `target/toggle`、`target/add`、`target/delete`、`target/test` 都校验面板口令；`/早晚安 状态` 增加自动发现与目标数。
+- **原因**：旧版 `/早晚安 关闭` 只移白名单，自动发现打开后目标仍会被自动选中；旧版 `/早晚安 开启` 也不会打开总开关。
+- **理由**：命令语义改为“当前会话的开关”，用户不需要再区分白名单和自动目标；所有入口共用 `set_target_enabled`，状态不会分叉。
+- **边界**：面板删除目标是物理删除，之后该会话再发消息会重新被自动发现；黑名单优先级高于白名单和自动发现。
+
+- **用户可观察**：面板新增「定时问候」「发送目标」「发送记录」「诊断」四个分区；总览新增目标数、启用数、今日成功 / 失败、队列待发 / 失败计数；诊断会直接显示插件总开关、定时开关、自动开关、宿主 `send_message`、Provider、今日发送和最近失败。
+- **改动**：`views/panel/index.html`、`panel.js`、`style.css` 增加目标表格、日志表格、诊断、广播预览 / 确认和重试按钮；`panel_api.py` 新增 `targets/target_add/target_toggle/target_delete/target_test/send_logs/diagnose/outbox_retry/broadcast` 路由；`h_overview` 返回 `targets/outbox/recent/auto_enabled`。
+- **原因**：旧面板只能看记录和统计，发送目标与失败原因完全不可见。
+- **理由**：目标、日志、诊断都放在已有黑灰毛玻璃卡片里，沿用 `<details>` 折叠和 `panel_token` 写保护，不引入新的前端框架。
+- **边界**：读接口保持面板内直接可看；写接口和广播需要口令；目标 UMO 和日志正文只在面板内显示，不上传。
+
+### 测试
+
+- **测试**：完整 `python tests/test_all.py` —— RAN 87 / PASS 87 / FAIL 0 / ERR 0 / skipped 0（约 17 秒），无未运行部分。
+
 ## v0.3.0 — 丰富回复模板、可自定义规则与记录视图（2026-12-19）
 
 - **用户可观察**：早安 / 晚安不再固定一句，默认分别有 8 条、午间 5 条模板随机轮换，并尽量避开最近用过的 5 条；在 `static_morning` / `static_night` / `static_noon` 里一行写一条即可自定义。升级时若配置仍是 v0.2.0 的单句默认值，会一次性替换为多句默认池；改过的自定义模板原样保留。

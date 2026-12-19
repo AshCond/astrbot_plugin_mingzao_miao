@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .config import cfg_get
+
 try:
     from astrbot.api.web import json_response as _json_response
 except Exception:
@@ -66,6 +68,15 @@ class PanelApi:
             ("h_note_delete", "note/delete", ["POST"]),
             ("h_session_update", "session/update", ["POST"]),
             ("h_session_delete", "session/delete", ["POST"]),
+            ("h_targets", "targets", ["GET"]),
+            ("h_target_add", "target/add", ["POST"]),
+            ("h_target_toggle", "target/toggle", ["POST"]),
+            ("h_target_delete", "target/delete", ["POST"]),
+            ("h_target_test", "target/test", ["POST"]),
+            ("h_send_logs", "send_logs", ["GET"]),
+            ("h_diagnose", "diagnose", ["GET"]),
+            ("h_outbox_retry", "outbox/retry", ["POST"]),
+            ("h_broadcast", "broadcast", ["POST"]),
         ]
 
     def register(self, context: Any) -> List[str]:
@@ -197,7 +208,7 @@ class PanelApi:
         return data if isinstance(data, dict) else {}
 
     def _check_token(self, body: Optional[Dict[str, Any]] = None) -> bool:
-        token = str((getattr(self.plugin, "config", {}) or {}).get("panel_token", "") or "").strip()
+        token = str(cfg_get(getattr(self.plugin, "config", {}) or {}, "advanced.panel_token", "") or "").strip()
         if not token:
             return True
         given = ""
@@ -244,7 +255,7 @@ class PanelApi:
     async def h_overview(self, *a: Any, **k: Any) -> Any:
         store = self._store()
         data: Dict[str, Any] = {
-            "version": getattr(self.plugin, "version", "0.2.0"),
+            "version": getattr(self.plugin, "version", "0.4.0"),
             "server_time": time.time(),
         }
         if store:
@@ -260,9 +271,20 @@ class PanelApi:
                 data["sleep_goal_hours"] = goal_fn()
             except Exception:
                 data["sleep_goal_hours"] = 0
+        if store:
+            try:
+                data["targets"] = store.target_counts()
+                data["outbox"] = store.outbox_counts()
+                data["recent"] = store.send_log_counts(days=1)
+            except Exception:
+                pass
         scheduler = getattr(self.plugin, "scheduler", None)
         if scheduler is not None:
             data["greeting_enabled"] = bool(scheduler.enabled)
+            try:
+                data["auto_enabled"] = bool(scheduler.auto_enabled())
+            except Exception:
+                data["auto_enabled"] = False
             try:
                 data["next_greeting"] = (
                     scheduler.next_plan_text() if scheduler.enabled else ""
@@ -341,10 +363,190 @@ class PanelApi:
     async def h_recommend(self, *a: Any, **k: Any) -> Any:
         return self._ok({"items": RECOMMEND})
 
+    # ── 发送目标 / 日志 / 诊断 ──────────────────────────────────────
+    async def h_targets(self, *a: Any, **k: Any) -> Any:
+        store = self._store()
+        if not store:
+            return self._ok({"targets": [], "counts": {}})
+        scope_type = self._arg("scope_type", "").strip() or None
+        raw_enabled = self._arg("enabled", "").strip().lower()
+        enabled = None
+        if raw_enabled in ("1", "true", "on", "yes"):
+            enabled = True
+        elif raw_enabled in ("0", "false", "off", "no"):
+            enabled = False
+        active_days = self._int_arg("active_days", 0, 0, 3650) or None
+        min_messages = self._int_arg("min_messages", 0, 0, 100000) or None
+        search = self._arg("search", "").strip() or None
+        limit = self._int_arg("limit", 200, 1, 1000)
+        rows = store.list_targets(
+            scope_type=scope_type, enabled=enabled, active_days=active_days,
+            min_messages=min_messages, search=search, limit=limit,
+        )
+        return self._ok({"targets": rows, "counts": store.target_counts()})
+
+    async def h_target_add(self, *a: Any, **k: Any) -> Any:
+        body = await self._body()
+        if not self._check_token(body):
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
+        umo = str(body.get("umo", "") or "").strip()
+        if not umo:
+            return self._fail("umo 不能为空")
+        store = self._store()
+        if not store:
+            return self._fail("存储未就绪")
+        parts = umo.split(":")
+        platform = parts[0] if len(parts) >= 2 else ""
+        msg_type = parts[1] if len(parts) >= 3 else ""
+        scope_type = ("group" if "Group" in msg_type else
+                      "private" if ("Friend" in msg_type or "Private" in msg_type) else "unknown")
+        row = store.touch_target(
+            umo=umo, platform=platform, scope_type=scope_type, source="manual"
+        )
+        store.set_target_enabled(umo, True)
+        scheduler = getattr(self.plugin, "scheduler", None)
+        if scheduler is not None:
+            try:
+                scheduler.rebuild()
+            except Exception:
+                pass
+        return self._ok(row)
+
+    async def h_target_toggle(self, *a: Any, **k: Any) -> Any:
+        body = await self._body()
+        if not self._check_token(body):
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
+        umo = str(body.get("umo", "") or "").strip()
+        if not umo:
+            return self._fail("umo 不能为空")
+        raw = body.get("enabled", True)
+        if isinstance(raw, str):
+            enabled = raw.strip().lower() in ("1", "true", "on", "yes")
+        else:
+            enabled = bool(raw)
+        fn = getattr(self.plugin, "set_target_enabled", None)
+        if callable(fn):
+            changed = fn(umo, enabled)
+        else:
+            store = self._store()
+            changed = store.set_target_enabled(umo, enabled) if store else False
+        return self._ok({"umo": umo, "enabled": enabled, "changed": bool(changed)})
+
+    async def h_target_delete(self, *a: Any, **k: Any) -> Any:
+        body = await self._body()
+        if not self._check_token(body):
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
+        umo = str(body.get("umo", "") or "").strip()
+        if not umo:
+            return self._fail("umo 不能为空")
+        store = self._store()
+        if not store:
+            return self._fail("存储未就绪")
+        fn = getattr(self.plugin, "set_target_enabled", None)
+        if callable(fn):
+            try:
+                fn(umo, False)
+            except Exception:
+                pass
+        ok = store.delete_target(umo)
+        scheduler = getattr(self.plugin, "scheduler", None)
+        if scheduler is not None:
+            try:
+                scheduler.rebuild()
+            except Exception:
+                pass
+        return self._ok({"umo": umo, "deleted": bool(ok)})
+
+    async def h_target_test(self, *a: Any, **k: Any) -> Any:
+        body = await self._body()
+        if not self._check_token(body):
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
+        umo = str(body.get("umo", "") or "").strip()
+        if not umo:
+            return self._fail("umo 不能为空")
+        store = self._store()
+        if not store:
+            return self._fail("存储未就绪")
+        if not store.get_target(umo):
+            return self._fail(f"找不到目标 {umo}", 404)
+        kind = str(body.get("kind", "morning") or "morning").lower()
+        rule = "晚安" if kind in ("night", "晚", "晚安") else "早安"
+        sender = getattr(self.plugin, "_send_greeting", None)
+        if not callable(sender):
+            return self._fail("插件发送入口不可用")
+        from .greeting import Plan
+        plan = Plan(
+            scope=umo, rule=rule, fire_at=time.time(), window_end=0,
+            day=store.day_key(), trigger="manual", force=True,
+        )
+        ok = await sender(plan)
+        return self._ok({"umo": umo, "rule": rule, "sent": bool(ok)})
+
+    async def h_send_logs(self, *a: Any, **k: Any) -> Any:
+        store = self._store()
+        if not store:
+            return self._ok({"logs": [], "counts": {}})
+        days = self._int_arg("days", 7, 0, 3650) or None
+        status = self._arg("status", "").strip() or None
+        if status and status not in ("success", "failed", "skipped"):
+            return self._fail("status 只能是 success / failed / skipped")
+        scope = self._arg("scope", "").strip() or None
+        limit = self._int_arg("limit", 100, 1, 500)
+        rows = store.list_send_logs(days=days, status=status, scope=scope, limit=limit)
+        return self._ok({"logs": rows, "counts": store.send_log_counts(days=days or 1)})
+
+    async def h_diagnose(self, *a: Any, **k: Any) -> Any:
+        fn = getattr(self.plugin, "diagnose", None)
+        if not callable(fn):
+            return self._fail("诊断不可用", 500)
+        return self._ok(fn())
+
+    async def h_outbox_retry(self, *a: Any, **k: Any) -> Any:
+        body = await self._body()
+        if not self._check_token(body):
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
+        fn = getattr(self.plugin, "retry_failed", None)
+        count = fn() if callable(fn) else 0
+        return self._ok({"requeued": int(count)})
+
+    async def h_broadcast(self, *a: Any, **k: Any) -> Any:
+        body = await self._body()
+        if not self._check_token(body):
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
+        kind = str(body.get("kind", "morning") or "morning").lower()
+        kind = "night" if kind in ("night", "晚", "晚安") else "morning"
+        force = body.get("force", False)
+        if isinstance(force, str):
+            force = force.strip().lower() in ("1", "true", "on", "yes")
+        else:
+            force = bool(force)
+        confirm = body.get("confirm", False)
+        if isinstance(confirm, str):
+            confirm = confirm.strip().lower() in ("1", "true", "on", "yes")
+        else:
+            confirm = bool(confirm)
+        scheduler = getattr(self.plugin, "scheduler", None)
+        if scheduler is None:
+            return self._fail("调度器未就绪", 500)
+        targets = scheduler.targets()
+        if not confirm:
+            return self._ok({
+                "kind": kind, "force": force, "count": len(targets),
+                "sample": targets[:10],
+                "hint": "确认后发送" if targets else "没有可发送的目标",
+            })
+        if not targets:
+            return self._fail("没有可发送的目标")
+        fn = getattr(self.plugin, "_broadcast_greetings", None)
+        if not callable(fn):
+            return self._fail("广播入口不可用", 500)
+        result = await fn(kind, force=force)
+        return self._ok(result)
+
     async def h_note_add(self, *a: Any, **k: Any) -> Any:
         body = await self._body()
         if not self._check_token(body):
-            return self._fail("口令错误（配置项 panel_token）", 401)
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
         content = str(body.get("content", "") or "").strip()
         if not content:
             return self._fail("内容不能为空")
@@ -362,7 +564,7 @@ class PanelApi:
     async def h_note_delete(self, *a: Any, **k: Any) -> Any:
         body = await self._body()
         if not self._check_token(body):
-            return self._fail("口令错误（配置项 panel_token）", 401)
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
         try:
             nid = int(body.get("id"))
         except Exception:
@@ -377,7 +579,7 @@ class PanelApi:
     async def h_session_update(self, *a: Any, **k: Any) -> Any:
         body = await self._body()
         if not self._check_token(body):
-            return self._fail("口令错误（配置项 panel_token）", 401)
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
         try:
             sid = int(body.get("id"))
         except Exception:
@@ -438,7 +640,7 @@ class PanelApi:
     async def h_session_delete(self, *a: Any, **k: Any) -> Any:
         body = await self._body()
         if not self._check_token(body):
-            return self._fail("口令错误（配置项 panel_token）", 401)
+            return self._fail("口令错误（配置项 高级 → 面板口令）", 401)
         try:
             sid = int(body.get("id"))
         except Exception:

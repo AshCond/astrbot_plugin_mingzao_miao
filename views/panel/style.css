@@ -118,6 +118,19 @@ td{color:var(--txt);max-width:320px;overflow:hidden;text-overflow:ellipsis}
 .tag.gold{color:var(--accent);border-color:rgba(217,194,122,.35)}
 .gold{color:var(--accent)}
 
+/* ── 发送目标 / 日志工具栏 ─────────────────────────── */
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.toolbar select{background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--txt);
+  border-radius:8px;padding:8px 10px;font-size:13px;outline:none}
+.toolbar input{min-width:160px;flex:0 1 240px}
+.toolbar input[type=checkbox]{min-width:0;flex:none;width:auto}
+.chk{display:inline-flex;align-items:center;gap:6px;color:var(--sub);font-size:13px}
+.pill.off{background:rgba(255,255,255,.06);color:var(--sub)}
+.pill.bad{background:rgba(224,122,111,.16);color:var(--bad)}
+.pill.warn{background:rgba(201,143,122,.16);color:var(--warn)}
+#diagnose div{line-height:1.9}
+.table td[title]{cursor:help}
+
 /* ── 轻提示 ─────────────────────────────────────────── */
 .toastwrap{position:fixed;right:18px;bottom:18px;z-index:100;display:grid;gap:8px}
 .toast{background:rgba(28,30,34,.94);border:1px solid var(--line);border-radius:10px;

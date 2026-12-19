@@ -38,6 +38,73 @@
       <p class="hint" id="greetHint"></p>
     </details>
 
+    <!-- 定时问候与目标 -->
+    <details class="card" open>
+      <summary><h2>定时问候</h2><span class="tag">目标与队列</span></summary>
+      <p class="hint" id="greetStatus"></p>
+      <div class="toolbar">
+        <select id="broadcastKind" title="广播类型">
+          <option value="morning">早安</option>
+          <option value="night">晚安</option>
+        </select>
+        <label class="chk"><input type="checkbox" id="broadcastForce"> 强制重发</label>
+        <button class="btn" data-act="broadcastPreview">广播预览</button>
+        <button class="btn primary" data-act="broadcastConfirm" id="broadcastConfirmBtn" hidden>确认发送</button>
+        <button class="btn" data-act="retryOutbox">重试失败任务</button>
+      </div>
+      <p class="hint" id="broadcastHint"></p>
+      <div class="grid" id="greetKpis"></div>
+    </details>
+
+    <!-- 发送目标 -->
+    <details class="card">
+      <summary><h2>发送目标</h2><span class="tag">自动发现</span></summary>
+      <p class="hint">每条收到的消息都会记录会话。这里可以逐个开关、试发、删除；关闭后自动模式也不会再发。</p>
+      <div class="toolbar">
+        <select id="targetType">
+          <option value="">全部类型</option>
+          <option value="group">群聊</option>
+          <option value="private">私聊</option>
+          <option value="unknown">未知</option>
+        </select>
+        <select id="targetEnabled">
+          <option value="">全部状态</option>
+          <option value="1">已启用</option>
+          <option value="0">已关闭</option>
+        </select>
+        <input id="targetSearch" placeholder="搜索昵称 / UMO / 群号">
+        <button class="btn" data-act="refresh">刷新</button>
+      </div>
+      <div class="table" id="targets"></div>
+    </details>
+
+    <!-- 发送记录 -->
+    <details class="card">
+      <summary><h2>发送记录</h2><span class="tag">成功 / 失败 / 跳过</span></summary>
+      <div class="toolbar">
+        <select id="logDays">
+          <option value="1">今天</option>
+          <option value="7" selected>近 7 天</option>
+          <option value="30">近 30 天</option>
+        </select>
+        <select id="logStatus">
+          <option value="">全部状态</option>
+          <option value="success">成功</option>
+          <option value="failed">失败</option>
+          <option value="skipped">跳过</option>
+        </select>
+        <button class="btn" data-act="refresh">刷新</button>
+      </div>
+      <div class="hint" id="logSummary"></div>
+      <div class="table" id="sendLogs"></div>
+    </details>
+
+    <!-- 诊断 -->
+    <details class="card">
+      <summary><h2>诊断</h2><span class="tag">为什么没发</span></summary>
+      <div class="hint" id="diagnose"></div>
+    </details>
+
     <!-- 生活记录本 -->
     <details class="card">
       <summary><h2>生活记录本</h2><span class="tag">随手记</span></summary>

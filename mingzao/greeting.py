@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
+from .config import cfg_get
+
 try:
     from zoneinfo import ZoneInfo
 except Exception:  # pragma: no cover
@@ -73,6 +75,9 @@ class Plan:
     used: bool = False
     attempts: int = 0
     next_try: float = 0.0
+    outbox_id: int = 0
+    trigger: str = "scheduled"
+    force: bool = False
 
 
 class GreetingScheduler:
@@ -89,17 +94,16 @@ class GreetingScheduler:
 
     def _cfg(self, key: str, default: Any) -> Any:
         try:
-            val = self.config.get(key, default)
-            return default if val is None else val
+            return cfg_get(self.config, key, default)
         except Exception:
             return default
 
     @property
     def enabled(self) -> bool:
-        return bool(self._cfg("greeting_enabled", False))
+        return bool(self._cfg("greeting.enabled", False))
 
     def rules(self) -> List[Dict[str, Any]]:
-        raw = self._cfg("greeting_rules", None)
+        raw = self._cfg("greeting.rules", None)
         if not raw:
             return [dict(r) for r in DEFAULT_RULES]
         out: List[Dict[str, Any]] = []
@@ -137,16 +141,118 @@ class GreetingScheduler:
             return default
 
     def whitelist(self) -> List[str]:
-        raw = self._cfg("greeting_whitelist", None)
+        raw = self._cfg("greeting.whitelist", None)
         if raw is None:
             # 只有旧配置里完全没有 greeting_whitelist 键时才兜底；空的 [] 表示不发
-            raw = self._cfg("note_whitelist", [])
+            raw = self._cfg("advanced.note_whitelist", [])
         out: List[str] = []
         for item in raw or []:
             text = str(item).strip()
             if text and text not in out:
                 out.append(text)
         return out
+
+    def auto_enabled(self) -> bool:
+        return bool(self._cfg("greeting.auto_enabled", True))
+
+    def blacklist(self) -> List[str]:
+        raw = self._cfg("greeting.blacklist", []) or []
+        out: List[str] = []
+        for item in raw:
+            text = str(item).strip()
+            if text and text not in out:
+                out.append(text)
+        return out
+
+    def targets(self) -> List[str]:
+        """本次要发送的会话：白名单 + 自动发现的活跃会话，再扣掉黑名单。"""
+        out = list(self.whitelist())
+        blocked = set(self.blacklist())
+        if self.auto_enabled():
+            try:
+                include_groups = bool(self._cfg("greeting.auto.include_groups", True))
+                include_private = bool(self._cfg("greeting.auto.include_private", True))
+                active_days = int(self._cfg("greeting.auto.active_days", 14))
+                max_targets = int(self._cfg("greeting.auto.max_targets", 20))
+                min_messages = int(self._cfg("greeting.auto.min_messages", 1))
+            except Exception:
+                include_groups, include_private = True, True
+                active_days, max_targets, min_messages = 14, 20, 1
+            allowed = []
+            if include_groups:
+                allowed.append("group")
+            if include_private:
+                allowed.append("private")
+            if allowed:
+                try:
+                    rows = self.store.list_targets(
+                        enabled=True, active_days=max(1, active_days),
+                        min_messages=max(1, min_messages),
+                        limit=max(1, max_targets) * 2,
+                    )
+                except Exception:
+                    rows = []
+                added = 0
+                for row in rows:
+                    umo = str(row.get("umo") or "").strip()
+                    if not umo or umo in blocked or umo in out:
+                        continue
+                    if str(row.get("scope_type") or "") not in allowed:
+                        continue
+                    out.append(umo)
+                    added += 1
+                    if added >= max(1, max_targets):
+                        break
+        return [x for x in out if x not in blocked]
+
+    def max_attempts(self) -> int:
+        try:
+            return max(1, min(10, int(self._cfg("greeting.retry.max_attempts", MAX_ATTEMPTS))))
+        except Exception:
+            return MAX_ATTEMPTS
+
+    def retry_delay(self) -> float:
+        try:
+            return float(max(5, min(3600, int(self._cfg("greeting.retry.interval_sec", RETRY_DELAY_SEC)))))
+        except Exception:
+            return RETRY_DELAY_SEC
+
+    def send_interval_ms(self) -> int:
+        try:
+            return max(0, min(60000, int(self._cfg("greeting.send_interval_ms", 1500))))
+        except Exception:
+            return 1500
+
+    def daily_max_sends(self) -> int:
+        try:
+            return max(0, min(10000, int(self._cfg("greeting.daily_max_sends", 100))))
+        except Exception:
+            return 100
+
+    def quiet_hours(self) -> str:
+        return str(self._cfg("greeting.quiet_hours", "") or "").strip()
+
+    def in_quiet_hours(self, ts: Optional[float] = None) -> bool:
+        spec = self.quiet_hours()
+        if not spec or "-" not in spec:
+            return False
+        try:
+            start_text, end_text = [x.strip() for x in spec.split("-", 1)]
+            sh, sm = [int(x) for x in start_text.split(":")[:2]]
+            eh, em = [int(x) for x in end_text.split(":")[:2]]
+            if not (0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 23 and 0 <= em <= 59):
+                return False
+        except Exception:
+            return False
+        ts = self.now_fn() if ts is None else ts
+        dt = datetime.fromtimestamp(ts, self.tz) if self.tz else datetime.fromtimestamp(ts)
+        now_m = dt.hour * 60 + dt.minute
+        start_m, end_m = sh * 60 + sm, eh * 60 + em
+        if start_m == end_m:
+            return False
+        if start_m < end_m:
+            return start_m <= now_m < end_m
+        return now_m >= start_m or now_m < end_m
 
     def _today_str(self, ts: float) -> str:
         dt = datetime.fromtimestamp(ts, self.tz) if self.tz else datetime.fromtimestamp(ts)
@@ -176,14 +282,14 @@ class GreetingScheduler:
         return chosen.timestamp(), end_dt.timestamp()
 
     def rebuild(self, ts: Optional[float] = None) -> None:
-        """（重新）生成当天所有计划。已发送过的由 store 去重，不重复发。"""
+        """（重新）生成当天所有计划，并把计划写入持久化队列。"""
         ts = self.now_fn() if ts is None else ts
         day = self._today_str(ts)
         self._plans.clear()
         self._plan_day = day
         if not self.enabled:
             return
-        for scope in self.whitelist():
+        for scope in self.targets():
             for rule in self.rules():
                 if not bool(rule.get("enabled", True)):
                     continue
@@ -196,9 +302,21 @@ class GreetingScheduler:
                     self._to_int(rule.get("after"), 0),
                     day, scope, name,
                 )
-                self._plans[f"{scope}|{name}"] = Plan(
-                    scope, name, fire, window_end=end, day=day
+                row: Dict[str, Any] = {}
+                try:
+                    row = self.store.enqueue_greeting(scope, name, day, fire, end) or {}
+                except Exception:
+                    row = {}
+                plan = Plan(
+                    scope, name, fire, window_end=end, day=day,
+                    outbox_id=int(row.get("id") or 0),
                 )
+                if row:
+                    plan.attempts = int(row.get("attempts") or 0)
+                    plan.next_try = float(row.get("next_retry_at") or 0)
+                    if row.get("status") in ("sent", "failed"):
+                        plan.used = True
+                self._plans[f"{scope}|{name}"] = plan
 
     def due(self, ts: Optional[float] = None) -> List[Plan]:
         """返回窗口内到点且尚未成功发送的计划；成功与否由 mark_sent/mark_failed 回写。"""
@@ -224,16 +342,35 @@ class GreetingScheduler:
     def mark_sent(self, plan: Plan) -> bool:
         """发送成功后落库去重；返回 False 说明同键已记录过。"""
         plan.used = True
+        if plan.outbox_id:
+            try:
+                self.store.mark_outbox_sent(plan.outbox_id)
+            except Exception:
+                pass
         return bool(self.store.send_once(plan.scope, plan.rule, plan.day))
 
-    def mark_failed(self, plan: Plan, ts: Optional[float] = None) -> None:
-        """发送失败：窗口内最多重试 MAX_ATTEMPTS 次，之后本日放弃。"""
+    def mark_failed(self, plan: Plan, ts: Optional[float] = None,
+                    error: str = "") -> None:
+        """发送失败：窗口内按配置重试，队列状态落库，重启不丢。"""
         ts = self.now_fn() if ts is None else ts
         plan.attempts += 1
-        if plan.attempts >= MAX_ATTEMPTS or (plan.window_end and ts >= plan.window_end):
+        final = (
+            plan.attempts >= self.max_attempts()
+            or (plan.window_end and ts >= plan.window_end)
+            or plan.trigger != "scheduled"
+        )
+        if final:
             plan.used = True
-            return
-        plan.next_try = ts + RETRY_DELAY_SEC
+        else:
+            plan.next_try = ts + self.retry_delay()
+        if plan.outbox_id:
+            try:
+                self.store.mark_outbox_failed(
+                    plan.outbox_id, error or "发送失败",
+                    plan.next_try, final=bool(final), ts=ts,
+                )
+            except Exception:
+                pass
 
     def next_plan_text(self, ts: Optional[float] = None) -> str:
         ts = self.now_fn() if ts is None else ts

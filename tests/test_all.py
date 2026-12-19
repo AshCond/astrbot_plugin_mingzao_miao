@@ -24,6 +24,7 @@ from mingzao.store import LifeStore, _day_key  # noqa: E402
 from mingzao.lifecycle import PatternMatcher, Lifecycle, slot_of_hour  # noqa: E402
 from mingzao import greeting as mg  # noqa: E402
 from mingzao import panel_api as pa  # noqa: E402
+from mingzao.config import cfg_get, migrate_config_layout  # noqa: E402
 from mingzao.linker import Linker  # noqa: E402
 
 
@@ -171,6 +172,61 @@ class StoreTest(unittest.TestCase):
         row = self.store.add_note("g", "u", "待删", "")
         self.assertTrue(self.store.delete_note(row["id"]))
         self.assertFalse(self.store.delete_note(row["id"]))
+
+    def test_targets_discovery_and_filters(self):
+        now = time.time()
+        self.store.touch_target(
+            "aiocqhttp:GroupMessage:1", "aiocqhttp", "group", "1", "u1", "群一", ts=now
+        )
+        self.store.touch_target(
+            "aiocqhttp:GroupMessage:1", "aiocqhttp", "group", "1", "u1", "群一", ts=now + 1
+        )
+        self.store.touch_target(
+            "aiocqhttp:FriendMessage:2", "aiocqhttp", "private", "", "u2", "私聊",
+            ts=now - 40 * 86400,
+        )
+        row = self.store.get_target("aiocqhttp:GroupMessage:1")
+        self.assertEqual(row["message_count"], 2)
+        self.assertEqual(
+            self.store.list_targets(scope_type="group")[0]["umo"],
+            "aiocqhttp:GroupMessage:1",
+        )
+        self.assertEqual(len(self.store.list_targets(active_days=14, ts=now + 2)), 1)
+        self.assertEqual(len(self.store.list_targets(min_messages=2, ts=now + 2)), 1)
+        self.assertTrue(self.store.set_target_enabled("aiocqhttp:GroupMessage:1", False))
+        self.assertEqual(len(self.store.list_targets(enabled=True, ts=now + 2)), 1)
+        counts = self.store.target_counts()
+        self.assertEqual(
+            (counts["total"], counts["enabled"], counts["groups"], counts["private"]),
+            (2, 1, 1, 1),
+        )
+
+    def test_send_logs_and_outbox(self):
+        now = time.time()
+        day = self.store.day_key(now)
+        self.store.add_send_log("g", "早安", day, status="success", message="hi", ts=now)
+        self.store.add_send_log("g", "早安", day, status="failed", error="down", ts=now)
+        counts = self.store.send_log_counts(days=1, ts=now + 1)
+        self.assertEqual((counts["success"], counts["failed"]), (1, 1))
+        self.assertEqual(len(self.store.list_send_logs(status="failed")), 1)
+        row = self.store.enqueue_greeting("g", "早安", day, now, now + 3600)
+        self.assertEqual(row["status"], "pending")
+        again = self.store.enqueue_greeting("g", "早安", day, now + 10, now + 3600)
+        self.assertEqual(again["id"], row["id"])
+        self.assertTrue(self.store.mark_outbox_sending(row["id"]))
+        self.assertTrue(self.store.mark_outbox_failed(row["id"], "down", now + 60))
+        pending = self.store.get_outbox("g", "早安", day)
+        self.assertEqual((pending["status"], pending["attempts"]), ("pending", 1))
+        self.assertTrue(self.store.mark_outbox_sent(row["id"]))
+        self.assertEqual(self.store.get_outbox("g", "早安", day)["status"], "sent")
+        self.assertEqual(self.store.outbox_counts()["sent"], 1)
+        manual = self.store.enqueue_greeting("g", "早安", day, now, 0, trigger="manual")
+        self.assertNotEqual(manual["id"], row["id"])
+        self.store.enqueue_greeting("g2", "晚安", day, now, now + 10)
+        self.assertTrue(self.store.expire_outbox(now + 7200))
+        self.assertEqual(self.store.get_outbox("g2", "晚安", day)["status"], "failed")
+        self.assertEqual(self.store.requeue_failed_outbox(day, now + 5), 1)
+        self.assertEqual(self.store.get_outbox("g2", "晚安", day)["status"], "pending")
 
 
 class MatcherTest(unittest.TestCase):
@@ -383,6 +439,70 @@ class GreetingTest(unittest.TestCase):
         )
         self.assertEqual(empty.whitelist(), [])
 
+    def test_auto_targets_without_whitelist(self):
+        now = time.time()
+        self.store.touch_target(
+            "aiocqhttp:GroupMessage:1", "aiocqhttp", "group", "1", "u1", "群一", ts=now
+        )
+        self.store.touch_target(
+            "aiocqhttp:FriendMessage:2", "aiocqhttp", "private", "", "u2", "私聊", ts=now
+        )
+        cfg = {"greeting": {
+            "enabled": True, "auto_enabled": True, "whitelist": [],
+            "auto": {"include_groups": True, "include_private": True,
+                     "active_days": 14, "max_targets": 20, "min_messages": 1},
+        }}
+        sch = mg.GreetingScheduler(cfg, self.store)
+        self.assertEqual(
+            set(sch.targets()),
+            {"aiocqhttp:GroupMessage:1", "aiocqhttp:FriendMessage:2"},
+        )
+        cfg["greeting"]["auto"]["include_groups"] = False
+        self.assertEqual(sch.targets(), ["aiocqhttp:FriendMessage:2"])
+        cfg["greeting"]["blacklist"] = ["aiocqhttp:FriendMessage:2"]
+        self.assertEqual(sch.targets(), [])
+        cfg["greeting"]["blacklist"] = []
+        cfg["greeting"]["auto_enabled"] = False
+        self.assertEqual(sch.targets(), [])
+        cfg["greeting"]["whitelist"] = ["manual"]
+        self.assertEqual(sch.targets(), ["manual"])
+
+    def test_rebuild_auto_plan_and_outbox_retry(self):
+        now = time.time()
+        self.store.touch_target(
+            "aiocqhttp:GroupMessage:1", "aiocqhttp", "group", "1", "u1", "群一", ts=now
+        )
+        cfg = {"greeting": {
+            "enabled": True, "auto_enabled": True, "whitelist": [],
+            "auto": {"include_groups": True, "include_private": True,
+                     "active_days": 14, "max_targets": 20, "min_messages": 1},
+            "rules": [{"name": "早安", "base": "08:00", "before": 0,
+                       "after": 30, "enabled": True}],
+            "retry": {"max_attempts": 3, "interval_sec": 120},
+        }}
+        day = datetime.fromtimestamp(now, timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        base = datetime.strptime(day + " 08:00", "%Y-%m-%d %H:%M").replace(
+            tzinfo=timezone(timedelta(hours=8))).timestamp()
+        sch = mg.GreetingScheduler(cfg, self.store)
+        sch._fire_ts = lambda *a, **k: (base, base + 3600)
+        sch.rebuild(base - 60)
+        self.assertEqual(len(sch._plans), 1)
+        plan = list(sch._plans.values())[0]
+        self.assertEqual(plan.scope, "aiocqhttp:GroupMessage:1")
+        self.assertGreater(plan.outbox_id, 0)
+        due = sch.due(plan.fire_at + 1)
+        self.assertEqual(len(due), 1)
+        sch.mark_failed(due[0], plan.fire_at + 1, error="down")
+        self.assertEqual(sch.due(plan.fire_at + 30), [])
+        sch2 = mg.GreetingScheduler(cfg, self.store)
+        sch2._fire_ts = lambda *a, **k: (base, base + 3600)
+        sch2.rebuild(plan.fire_at + 2)
+        restored = list(sch2._plans.values())[0]
+        self.assertEqual(restored.attempts, 1)
+        self.assertGreater(restored.next_try, plan.fire_at)
+        self.assertEqual(len(sch2.due(plan.fire_at + 30)), 0)
+        self.assertEqual(len(sch2.due(restored.next_try + 1)), 1)
+
     def test_resolve_tz(self):
         self.assertIsNotNone(mg.resolve_tz("Asia/Shanghai"))
         self.assertIsNotNone(mg.resolve_tz("UTC+8"))
@@ -424,7 +544,7 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         self.store = LifeStore(Path(self.tmp.name))
         self.scheduler = None
         self.plugin = types.SimpleNamespace(
-            config={"panel_token": ""}, store=self.store, version="0.3.0",
+            config={"panel_token": ""}, store=self.store, version="0.4.0",
             scheduler=None, linker=None, plugin_name="astrbot_plugin_mingzao_miao",
         )
         self.api = pa.PanelApi(self.plugin, None)
@@ -441,7 +561,7 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         res = await self._call(self.api.h_overview())
         self.assertTrue(res["ok"])
         self.assertEqual(res["data"]["notes"], 1)
-        self.assertEqual(res["data"]["version"], "0.3.0")
+        self.assertEqual(res["data"]["version"], "0.4.0")
 
     async def test_heatmap_past_month(self):
         ts = datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc).timestamp()
@@ -503,6 +623,79 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         res = await self._call(self.api.h_note_delete())
         self.assertTrue(res["ok"])
         self.assertIsNone(self.store.get_note(row["id"]))
+
+    async def test_targets_and_send_logs_api(self):
+        now = time.time()
+        self.store.touch_target(
+            "aiocqhttp:GroupMessage:1", "aiocqhttp", "group", "1", "u1", "群一", ts=now
+        )
+        self.store.add_send_log(
+            "aiocqhttp:GroupMessage:1", "早安", self.store.day_key(now),
+            status="success", message="hi", ts=now,
+        )
+        self.req = FakeRequest({"scope_type": "group"})
+        res = await self._call(self.api.h_targets())
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["data"]["targets"]), 1)
+        self.req = FakeRequest({"days": "1"})
+        res = await self._call(self.api.h_send_logs())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["data"]["counts"]["success"], 1)
+
+    async def test_target_add_toggle_delete(self):
+        self.plugin.config["panel_token"] = "secret"
+        self.req = FakeRequest(body={
+            "umo": "aiocqhttp:GroupMessage:9", "token": "secret"
+        })
+        res = await self._call(self.api.h_target_add())
+        self.assertTrue(res["ok"])
+        self.assertIsNotNone(self.store.get_target("aiocqhttp:GroupMessage:9"))
+        self.req = FakeRequest(body={
+            "umo": "aiocqhttp:GroupMessage:9", "enabled": False, "token": "secret"
+        })
+        res = await self._call(self.api.h_target_toggle())
+        self.assertTrue(res["ok"])
+        self.assertEqual(
+            self.store.get_target("aiocqhttp:GroupMessage:9")["enabled"], 0
+        )
+        self.req = FakeRequest(body={
+            "umo": "aiocqhttp:GroupMessage:9", "token": "secret"
+        })
+        res = await self._call(self.api.h_target_delete())
+        self.assertTrue(res["ok"])
+        self.assertIsNone(self.store.get_target("aiocqhttp:GroupMessage:9"))
+
+    async def test_target_write_requires_token(self):
+        self.plugin.config["panel_token"] = "secret"
+        self.req = FakeRequest(body={"umo": "u"})
+        res = await self._call(self.api.h_target_toggle())
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["code"], 401)
+
+    async def test_diagnose_and_broadcast_preview(self):
+        self.plugin.diagnose = lambda: {"enabled": True}
+        res = await self._call(self.api.h_diagnose())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["data"]["enabled"], True)
+        self.plugin.scheduler = types.SimpleNamespace(targets=lambda: ["u1", "u2"])
+        self.req = FakeRequest(body={"kind": "morning", "confirm": False})
+        res = await self._call(self.api.h_broadcast())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["data"]["count"], 2)
+
+    async def test_target_test_api(self):
+        self.store.touch_target("umo:1", "", "private", "", "u", "n")
+        called = []
+
+        async def fake_send(plan):
+            called.append(plan)
+            return True
+
+        self.plugin._send_greeting = fake_send
+        self.req = FakeRequest(body={"umo": "umo:1", "kind": "night"})
+        res = await self._call(self.api.h_target_test())
+        self.assertTrue(res["ok"])
+        self.assertEqual(called[0].rule, "晚安")
 
     async def test_register_and_unregister(self):
         registered = []
@@ -779,6 +972,125 @@ class PluginUnitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan2.attempts, 1)
         self.assertFalse(plan2.used)
 
+    async def test_config_layout_migration(self):
+        cfg = self._cfg(
+            greeting_enabled=True, greeting_whitelist=["u1"],
+            reply_mode="llm", static_morning="custom {name}",
+            panel_token="secret", sleep_goal_hours=8,
+        )
+        p = self.Ming(FakeContext(), cfg)
+        self.assertTrue(cfg["greeting"]["enabled"])
+        self.assertFalse(cfg["greeting"]["auto_enabled"])
+        self.assertEqual(cfg["greeting"]["whitelist"], ["u1"])
+        self.assertEqual(cfg["reply"]["mode"], "llm")
+        self.assertEqual(cfg["reply"]["static_morning"], "custom {name}")
+        self.assertEqual(cfg["advanced"]["panel_token"], "secret")
+        self.assertEqual(cfg["stats"]["sleep_goal_hours"], 8)
+        self.assertTrue(cfg["greeting_enabled"])
+        self.assertGreaterEqual(cfg.saved, 1)
+        self.assertEqual(p._cfg("reply.mode"), "llm")
+        self.assertEqual(p._cfg("advanced.panel_token"), "secret")
+
+    async def test_auto_discovery_and_send_without_whitelist(self):
+        cfg = self._cfg()
+        cfg["greeting"] = {
+            "enabled": True, "auto_enabled": True, "whitelist": [],
+            "auto": {"include_groups": True, "include_private": True,
+                     "active_days": 14, "max_targets": 20, "min_messages": 1},
+            "rules": [{"name": "早安", "slot": "morning", "base": "08:00",
+                       "before": 0, "after": 0, "prompt": "", "fallback": "",
+                       "enabled": True}],
+            "send_interval_ms": 0,
+        }
+        ctx = FakeContext()
+        p = self.Ming(ctx, cfg)
+        ev = types.SimpleNamespace(
+            message_str="随便聊聊", unified_msg_origin="aiocqhttp:GroupMessage:1",
+            get_group_id=lambda: "1", get_session_id=lambda: "s1",
+            get_sender_id=lambda: "u1", get_sender_name=lambda: "小明",
+        )
+        await p.on_message(ev)
+        target = p.store.get_target("aiocqhttp:GroupMessage:1")
+        self.assertIsNotNone(target)
+        self.assertEqual(target["scope_type"], "group")
+        self.assertIn("aiocqhttp:GroupMessage:1", p.scheduler.targets())
+        p.scheduler.rebuild(time.time())
+        self.assertIn("aiocqhttp:GroupMessage:1|早安", p.scheduler._plans)
+        plan = p.scheduler._plans["aiocqhttp:GroupMessage:1|早安"]
+        plan.fire_at = time.time() - 1
+        plan.window_end = time.time() + 60
+        plan.used = False
+        self.assertTrue(await p._send_greeting(plan))
+        self.assertEqual(ctx.sent_messages[0][0], "aiocqhttp:GroupMessage:1")
+        logs = p.store.list_send_logs(limit=5)
+        self.assertEqual(logs[0]["status"], "success")
+        self.assertEqual(logs[0]["trigger"], "scheduled")
+
+    async def test_send_logs_and_diagnose(self):
+        ctx = FakeContext(send_fail=True)
+        p = self.Ming(ctx, self._cfg(greeting_enabled=True))
+        day = p.store.day_key()
+        plan = mg.Plan(scope="umo:1", rule="早安", fire_at=0,
+                       window_end=time.time() + 60, day=day)
+        self.assertFalse(await p._send_greeting(plan))
+        self.assertEqual(plan.attempts, 1)
+        logs = p.store.list_send_logs(status="failed")
+        self.assertEqual(len(logs), 1)
+        self.assertIn("platform down", logs[0]["error"])
+        d = p.diagnose()
+        self.assertTrue(d["send_message"])
+        self.assertEqual(d["recent"]["failed"], 1)
+        self.assertIn("诊断", p.diagnose_text())
+
+    async def test_broadcast_two_step(self):
+        cfg = self._cfg()
+        cfg["greeting"] = {
+            "enabled": True, "auto_enabled": True, "whitelist": [],
+            "auto": {"include_groups": True, "include_private": True,
+                     "active_days": 14, "max_targets": 20, "min_messages": 1},
+            "send_interval_ms": 0,
+        }
+        ctx = FakeContext()
+        p = self.Ming(ctx, cfg)
+        p.store.touch_target("aiocqhttp:GroupMessage:1", "aiocqhttp", "group", "1", "u1", "群一")
+        p.store.touch_target("aiocqhttp:GroupMessage:2", "aiocqhttp", "group", "2", "u2", "群二")
+        ev = types.SimpleNamespace(
+            unified_msg_origin="umo:admin", is_admin=lambda: True,
+            plain_result=lambda text: text,
+        )
+        out = []
+        async for r in p._dispatch(ev, "广播 早"):
+            out.append(r)
+        self.assertIn("2 个目标", out[0])
+        self.assertEqual(ctx.sent_messages, [])
+        out = []
+        async for r in p._dispatch(ev, "广播 早 确认"):
+            out.append(r)
+        self.assertIn("成功 2", out[0])
+        self.assertEqual(len(ctx.sent_messages), 2)
+        out = []
+        async for r in p._dispatch(ev, "广播 早 确认"):
+            out.append(r)
+        self.assertIn("跳过 2", out[0])
+
+    async def test_toggle_target_disables_auto(self):
+        cfg = self._cfg(greeting_enabled=True)
+        p = self.Ming(FakeContext(), cfg)
+        p.store.touch_target(
+            "aiocqhttp:GroupMessage:1", "aiocqhttp", "group", "1", "u1", "群一"
+        )
+        ev = types.SimpleNamespace(
+            unified_msg_origin="aiocqhttp:GroupMessage:1",
+            get_group_id=lambda: "1", get_session_id=lambda: "s1",
+            get_sender_id=lambda: "u1", get_sender_name=lambda: "小明",
+        )
+        msg = p._toggle_whitelist(ev, False)
+        self.assertIn("关闭", msg)
+        self.assertEqual(
+            p.store.get_target("aiocqhttp:GroupMessage:1")["enabled"], 0
+        )
+        self.assertEqual(p.scheduler.targets(), [])
+
 
 def _install_astrbot_stubs():
     if "astrbot" in sys.modules:
@@ -900,7 +1212,7 @@ class IntegrityTest(unittest.TestCase):
         meta = (ROOT / "metadata.yaml").read_text(encoding="utf-8")
         self.assertIn("name: astrbot_plugin_mingzao_miao", meta)
         self.assertIn("target: plugin_page", meta)
-        self.assertIn("version: 0.3.0", meta)
+        self.assertIn("version: 0.4.0", meta)
 
     def test_author_and_repo(self):
         import yaml
@@ -928,13 +1240,30 @@ class IntegrityTest(unittest.TestCase):
         self.assertEqual(len(conf["greeting_rules"]["default"]), 3)
         self.assertNotIn("llm_temperature", conf)
         self.assertNotIn("llm_max_tokens", conf)
+        self.assertEqual(conf["greeting"]["type"], "object")
+        auto = conf["greeting"]["items"]["auto"]
+        self.assertEqual(auto["type"], "object")
+        self.assertTrue(auto["collapsed"])
+        self.assertEqual(auto["condition"], {"enabled": True, "auto_enabled": True})
+        self.assertTrue(conf["greeting_enabled"]["invisible"])
+        self.assertIn("auto_enabled", conf["greeting"]["items"])
+        self.assertIn("quiet_hours", conf["greeting"]["items"])
+        self.assertEqual(conf["advanced"]["items"]["log_retention_days"]["default"], 30)
 
     def test_conf_types_supported(self):
         allowed = {"int", "float", "bool", "string", "text", "list",
                    "file", "object", "template_list", "dict"}
         conf = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
-        for key, item in conf.items():
-            self.assertIn(item["type"], allowed, f"{key} 用了不支持的类型 {item['type']}")
+
+        def walk(items, path=""):
+            for key, item in items.items():
+                self.assertIn(item["type"], allowed,
+                              f"{path}{key} 用了不支持的类型 {item['type']}")
+                if item["type"] == "object":
+                    self.assertIn("items", item, f"{path}{key} 缺少 items")
+                    walk(item["items"], path + key + ".")
+
+        walk(conf)
         self.assertNotIn("select", (ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
 
     def test_panel_views_assets(self):
@@ -961,6 +1290,7 @@ class IntegrityTest(unittest.TestCase):
         cl = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn("给后续改这个仓库的 AI 看", cl)
         self.assertIn("## v0.3.0", cl)
+        self.assertIn("## v0.4.0", cl)
         self.assertIn("用户可观察", cl)
         self.assertIn("测试", cl)
 
@@ -979,8 +1309,8 @@ class IntegrityTest(unittest.TestCase):
             self.assertNotIn("record_external_memory", src)
 
     def test_version_consistency(self):
-        self.assertIn('__version__ = "0.3.0"', (ROOT / "__init__.py").read_text(encoding="utf-8"))
-        self.assertIn('CORE_VERSION = "0.3.0"',
+        self.assertIn('__version__ = "0.4.0"', (ROOT / "__init__.py").read_text(encoding="utf-8"))
+        self.assertIn('CORE_VERSION = "0.4.0"',
                       (ROOT / "mingzao" / "__init__.py").read_text(encoding="utf-8"))
 
 
@@ -1030,7 +1360,7 @@ sys.modules["astrbot.api.star"] = star
 sys.modules["astrbot.api.web"] = web
 sys.path.insert(0, r"ROOTPATH")
 import astrbot_plugin_mingzao_miao as pkg
-assert pkg.__version__ == "0.3.0", pkg.__version__
+assert pkg.__version__ == "0.4.0", pkg.__version__
 assert pkg.MingzaoMiaoPlugin is not None
 print("IMPORT_OK", pkg.__version__)
 '''.replace("ROOTPATH", str(ROOT.parent))

@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from .config import cfg_get
+
 NIGHT_POLICIES = ("ignore", "update_open", "create_new")
 MORNING_POLICIES = ("warn_only", "create_closed_session")
 DEFAULT_MORNING_PATTERNS = "早安\n早上好\n早呀\n早安呀\n早哦\n早晨好\n起床啦\n醒啦\ngood\\s*morning"
@@ -95,14 +97,13 @@ class Lifecycle:
 
     def _cfg(self, key: str, default: Any) -> Any:
         try:
-            val = self.config.get(key, default)
-            return default if val is None else val
+            return cfg_get(self.config, key, default)
         except Exception:
             return default
 
     def on_night(self, scope: str, user_id: str,
                  ts: Optional[float] = None) -> LifecycleResult:
-        policy = str(self._cfg("duplicate_night_policy", "update_open"))
+        policy = str(self._cfg("trigger.duplicate_night_policy", "update_open"))
         if policy not in NIGHT_POLICIES:
             policy = "update_open"
         existing = self.store.list_sessions(
@@ -117,11 +118,11 @@ class Lifecycle:
 
     def on_morning(self, scope: str, user_id: str,
                    ts: Optional[float] = None) -> LifecycleResult:
-        orphan = str(self._cfg("orphan_morning_policy", "warn_only"))
+        orphan = str(self._cfg("trigger.orphan_morning_policy", "warn_only"))
         if orphan not in MORNING_POLICIES:
             orphan = "warn_only"
-        hours = float(self._cfg("auto_fill_default_hours", 7.5))
-        max_open = float(self._cfg("max_open_session_hours", 24))
+        hours = float(self._cfg("trigger.auto_fill_default_hours", 7.5))
+        max_open = float(self._cfg("trigger.max_open_session_hours", 24))
         session = self.store.close_with_morning(
             scope, user_id, ts, hours=hours, orphan_policy=orphan,
             max_open_hours=max_open,
@@ -133,5 +134,5 @@ class Lifecycle:
 
     def sweep_abandoned(self, ts: Optional[float] = None) -> int:
         """按 max_open_session_hours 清理全部超时的进行中会话。"""
-        max_h = int(self._cfg("max_open_session_hours", 24))
+        max_h = int(self._cfg("trigger.max_open_session_hours", 24))
         return self.store.sweep_abandoned(max_h, ts)

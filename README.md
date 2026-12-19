@@ -27,7 +27,9 @@
 | 回复模板池 | 早安 / 晚安 / 午间多行模板池，随机不重复，支持变量替换 |
 | 触发规则 | 默认早晚安触发词扩展，可自定义正则与主动问候规则（时段 / 窗口 / 提示词 / 回退） |
 | LLM 自定义 | 回复 / 系统 / 分析提示词可配，支持 `static` / `llm` / `mixed` 三模式 |
-| 定时主动问候 | 早 / 中 / 晚三段随机窗口，每会话每段每天只发一次，白名单控制，发送失败窗口内重试 |
+| 定时主动问候 | 早 / 中 / 晚三段随机窗口，每会话每段每天只发一次；白名单 + 自动发现活跃会话，发送失败窗口内重试 |
+| 发送目标与记录 | 每次收到的消息自动记录会话；面板管理目标开关、试发、删除；发送成功 / 失败 / 跳过全部落日志 |
+| 多目标广播 | 管理员二次确认后向全部目标群发早安或晚安，带发送间隔、每日上限与强制重发 |
 | 生活记录本 | 随手记一笔，带日期与心情，按人 / 按会话归档，支持白名单与会话筛选 |
 | 统计与分析 | 闭合次数、平均睡眠、活跃榜、睡眠目标对比、连续记录与每日摘要，可选 LLM 个性化点评 |
 | 修正与清理 | 管理员可在聊天或面板修正会话时长、删除会话或随手记 |
@@ -74,13 +76,29 @@
 </details>
 
 <details>
+<summary><b>📬 定时问候与发送记录</b>（点开看）</summary>
+
+**自动发现**：插件会记录每条消息所在的会话（群或私聊）作为发送目标，不需要先手填固定用户。定时问候默认自动覆盖最近 14 天活跃、最多 20 个目标；可以限定只发群聊、只发私聊、最少消息数，也可以把某个会话加进黑名单。白名单仍然保留，作为固定目标叠加。
+
+**升级行为**：旧配置白名单为空时自动打开自动发现；白名单非空时保持原来的纯白名单行为，避免升级后突然向所有群发消息。旧配置总开关保持原值，新装默认打开。
+
+**发送队列**：每次计划发送先写入持久化队列，成功后记入去重表；失败按配置重试（默认 3 次，间隔 120 秒），插件重启后窗口内继续重试，超过窗口不补发。每次尝试都写入发送日志，记录目标、规则、触发方式、状态、错误、耗时和正文。
+
+**诊断**：`/早晚安 诊断` 或面板「诊断」会检查插件总开关、定时开关、自动开关、目标数、下一条计划、宿主 `send_message`、Provider、今日成功 / 失败数和队列状态。
+
+**边界**：自动发现只能发现机器人收到过消息的会话，不能凭空私聊没和机器人说过话的用户；平台本身限制主动消息时，失败会写进发送日志。定时问候需要 AstrBot 持续运行，超过窗口不会补发。
+
+</details>
+
+<details>
 <summary><b>🎨 面板风格</b></summary>
 
 - **黑灰毛玻璃**：静态局部 blur，不用全屏常驻动画，规避卡顿
 - **3 秒开屏动画**：渐变淡出后即隐藏，`pointer-events:none` 不挡操作
 - **可折叠分区**：`<details>` 分组，想看哪块点哪块
 - **会话筛选**：顶部输入会话标识，只查看某个群或私聊的记录
-- **受控写入**：记一笔、修正/删除会话、删除记录都会校验 `panel_token`（设置了才校验）
+- **发送分区**：定时问候、发送目标、发送记录、诊断四块，目标可开关 / 试发 / 删除
+- **受控写入**：记一笔、修正/删除会话、删除记录、目标开关、广播、重试都会校验面板口令（设置了才校验）
 - 进入方式：AstrBot → 插件 → 早晚安~ → 面板（`views: plugin_page`）
 
 </details>
@@ -111,7 +129,12 @@
 | `/早晚安 分析 [天]` | LLM 个性化点评（`reply_mode: llm` 或 `mixed`） |
 | `/早晚安 记录 [天]` | 最近 N 天每日摘要，默认 7 天 |
 | `/早晚安 年轮卡` | 本月生活年轮卡 |
-| `/早晚安 开启 / 关闭` | 管理员：把当前会话加入 / 移出**问候白名单** |
+| `/早晚安 开启 / 关闭` | 管理员：把当前会话加入 / 移出**问候白名单**，同时启用 / 关闭该目标；开启时顺带打开定时问候总开关 |
+| `/早晚安 目标 [页]` | 管理员：查看自动发现的发送目标 |
+| `/早晚安 广播 早 / 晚 [强制]` | 管理员：预览目标数；再发 `确认` 才真正群发 |
+| `/早晚安 发送记录 [天]` | 管理员：查看最近发送成功 / 失败 / 跳过记录 |
+| `/早晚安 诊断` | 管理员：检查开关、目标、Provider、宿主发送能力和队列 |
+| `/早晚安 重试` | 管理员：把今日失败任务放回队列 |
 | `/早晚安 修正 <会话ID> <小时>` | 管理员：修正会话睡眠时长并闭合 |
 | `/早晚安 删除会话 <会话ID>` | 管理员：删除一条作息会话 |
 | `/早晚安 删除记录 <记录ID>` | 管理员：删除一条随手记 |
@@ -122,29 +145,48 @@
 
 ## 配置要点
 
+配置页按分组折叠，下面写分组路径。旧平铺键仍保留在配置里做兼容迁移。
+
 | 配置 | 默认 | 含义 |
 | :--- | :--- | :--- |
-| `good_morning_patterns` | 多行正则 | 早安触发词，每行一条（默认含早安 / 早上好 / 早呀 / 起床啦等） |
-| `good_night_patterns` | 多行正则 | 晚安触发词，每行一条（默认含晚安 / 睡啦 / 去睡了等） |
-| `timezone` | `Asia/Shanghai` | 统计日界线与问候计划使用的时区 |
-| `day_boundary_hour` | `4` | 早于该点算前一天 |
-| `duplicate_night_policy` | `update_open` | 重复晚安：`ignore` 保留原时间、`update_open` 更新、`create_new` 另起一条 |
-| `orphan_morning_policy` | `warn_only` | 孤立早安可设为 `create_closed_session` 自动补全 |
-| `max_open_session_hours` | `24` | 进行中会话超过该时长自动记为 abandoned |
-| `reply_mode` | `static` | `static` 模板池 / `llm` 模型 / `mixed` 按概率混合；LLM 失败都回退模板 |
-| `mixed_llm_chance` | `0.5` | 混合模式走 LLM 的概率 0–1 |
-| `sleep_goal_hours` | `0` | 睡眠目标小时数，0 为不启用 |
-| `static_morning` / `static_night` / `static_noon` | 多行默认池 | 早 / 晚 / 午回复模板，一行一条，支持变量 |
-| `llm_system_prompt` / `llm_reply_prompt` / `llm_analysis_prompt` | 内置默认 | LLM 系统、回复、分析提示词，可自定义 |
-| `llm_provider_id` | 空 | 专用模型 Provider ID，留空用当前会话模型 |
-| `greeting_enabled` | `false` | 定时主动问候总开关 |
-| `greeting_rules` | `[]` | 主动问候规则；留空用内置早 / 中 / 晚三条，支持自定义时段、窗口、提示词与回退模板 |
-| `greeting_whitelist` | `[]` | 接收主动问候的会话标识；旧版写在 `note_whitelist` 的值会迁移过来 |
-| `note_whitelist` | `[]` | 允许聊天里随手记的会话标识，留空不限制；面板写入不受限 |
-| `linker_enabled` | `false` | 只读联想探测，默认关 |
-| `panel_token` | 空 | 面板写入口令，建议设置强随机值 |
+| `basic.enable` | `true` | 插件总开关 |
+| `basic.timezone` | `Asia/Shanghai` | 统计日界线与问候计划使用的时区 |
+| `basic.day_boundary_hour` | `4` | 早于该点算前一天 |
+| `trigger.good_morning_patterns` | 多行正则 | 早安触发词，每行一条 |
+| `trigger.good_night_patterns` | 多行正则 | 晚安触发词，每行一条 |
+| `trigger.ignore_case` | `true` | 正则匹配忽略大小写 |
+| `trigger.duplicate_night_policy` | `update_open` | 重复晚安：`ignore` / `update_open` / `create_new` |
+| `trigger.orphan_morning_policy` | `warn_only` | 孤立早安：`warn_only` / `create_closed_session` |
+| `trigger.auto_fill_default_hours` | `7.5` | 自动补全会话默认时长 |
+| `trigger.max_open_session_hours` | `24` | 进行中会话超过该时长记为 abandoned |
+| `reply.mode` | `static` | `static` 模板池 / `llm` 模型 / `mixed` 按概率混合 |
+| `reply.mixed_llm_chance` | `0.5` | 混合模式走 LLM 的概率 0–1 |
+| `reply.static_morning` / `reply.static_night` / `reply.static_noon` | 多行默认池 | 早 / 晚 / 午回复模板，一行一条 |
+| `reply.llm.provider_id` | 空 | 专用模型 Provider ID，留空用当前会话模型 |
+| `reply.llm.timeout_sec` | `60` | LLM 调用超时秒数 |
+| `reply.llm.system_prompt` / `reply_prompt` / `analysis_prompt` | 内置默认 | LLM 系统、回复、分析提示词 |
+| `greeting.enabled` | `true`（新装） | 定时主动问候总开关；旧装保留原值 |
+| `greeting.auto_enabled` | `true`（新装） | 自动发现并发送；旧装白名单非空时迁移为 `false` |
+| `greeting.auto.include_groups` / `include_private` | `true` | 自动发送到群聊 / 私聊 |
+| `greeting.auto.active_days` | `14` | 只选最近 N 天活跃过的目标 |
+| `greeting.auto.max_targets` | `20` | 自动发现最多发送多少个目标 |
+| `greeting.auto.min_messages` | `1` | 目标至少出现过多少条消息 |
+| `greeting.whitelist` | `[]` | 固定接收定时问候的会话标识 |
+| `greeting.blacklist` | `[]` | 永不发送的会话标识，优先级最高 |
+| `greeting.rules` | 内置三条 | 主动问候规则；支持自定义时段、窗口、提示词与回退模板 |
+| `greeting.retry.max_attempts` / `interval_sec` | `3` / `120` | 失败重试次数与间隔秒数 |
+| `greeting.send_interval_ms` | `1500` | 多目标发送间隔毫秒数 |
+| `greeting.daily_max_sends` | `100` | 每天最多成功发送条数，0 为不限 |
+| `greeting.quiet_hours` | 空 | 静默时段 `HH:MM-HH:MM`，只限制定时问候 |
+| `stats.sleep_goal_hours` | `0` | 睡眠目标小时数，0 为不启用 |
+| `advanced.note_whitelist` | `[]` | 允许聊天里随手记的会话标识，留空不限制 |
+| `advanced.linker_enabled` | `false` | 只读联想探测，默认关 |
+| `advanced.panel_token` | 空 | 面板写入口令，建议设置强随机值 |
+| `advanced.log_retention_days` | `30` | 发送日志保留天数，0 为永久保留 |
 
-> 定时问候需要 AstrBot 持续运行，且平台支持主动发送消息。官方 QQ 机器人等可能限制主动消息，请先用 `/早晚安 测试` 验证。
+> 定时问候需要 AstrBot 持续运行，且平台支持主动发送消息。官方 QQ 机器人等可能限制主动消息，请先用 `/早晚安 测试` 或面板「试发」验证。自动发现只能发现机器人收到过消息的会话，不能凭空私聊没和机器人说过话的用户。
+
+> 配置页的分组折叠和开关联动在 AstrBot 4.30.5 验证通过；更低版本如果不支持 `condition` / `collapsed`，会退化成分组全部展开，配置仍可正常读写。
 
 ## 数据来源与致谢
 
@@ -175,8 +217,9 @@
 ## 数据与隐私
 
 - 所有数据只落在 `data/plugin_data/mingzao_miao/mingzao_miao.db`，独立 SQLite
-- 不读取聊天原文、不写记忆插件、不上传任何数据
-- 面板写入口只写本插件自己的库，受 `panel_token` 保护
+- 新增 `targets`（会话目标）、`send_logs`（发送审计）、`greeting_outbox`（发送队列）三张表；发送日志按 `advanced.log_retention_days` 清理
+- 不读取聊天原文、不写记忆插件、不上传任何数据；目标记录只保存会话标识、平台、群号 / 用户 ID、昵称和活跃时间
+- 面板写入口只写本插件自己的库，受面板口令保护
 
 ## 许可证
 

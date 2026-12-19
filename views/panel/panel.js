@@ -128,7 +128,7 @@
   async function loadOverview() {
     try {
       var x = await api("overview");
-      $("ver").textContent = "v" + (x.version || "0.2.0");
+      $("ver").textContent = "v" + (x.version || "0.4.0");
       $("overview").innerHTML =
         kpi("早安记录", x.morning || 0, true) +
         kpi("晚安记录", x.night || 0) +
@@ -137,10 +137,133 @@
         kpi("随手记", x.notes || 0) +
         kpi("连续记录", (x.streak || 0) + " 天") +
         kpi("累计天数", x.recorded_days || 0);
-      $("greetHint").textContent = x.greeting_enabled
-        ? ("定时问候已开启 · " + (x.next_greeting || "今天没有待发送的计划"))
-        : "定时问候未开启（配置项 greeting_enabled）";
+      var greetText = x.greeting_enabled
+        ? ("定时问候已开启 · 自动发现" + (x.auto_enabled ? "开" : "关") + " · " + (x.next_greeting || "今天没有待发送的计划"))
+        : "定时问候未开启（配置项 定时问候 → 总开关）";
+      $("greetHint").textContent = greetText;
+      if ($("greetStatus")) $("greetStatus").textContent = greetText;
+      var t = x.targets || {}, o = x.outbox || {}, r = x.recent || {};
+      if ($("greetKpis")) {
+        $("greetKpis").innerHTML =
+          kpi("发送目标", t.total || 0, true) +
+          kpi("已启用", t.enabled || 0) +
+          kpi("今日成功", r.success || 0) +
+          kpi("今日失败", r.failed || 0) +
+          kpi("待发队列", o.pending || 0) +
+          kpi("失败队列", o.failed || 0);
+      }
     } catch (e) { failBox("overview", e); $("greetHint").textContent = ""; }
+  }
+
+  function fmtDateTime(ts) {
+    if (!ts) return "-";
+    var d = new Date(ts * 1000);
+    return (d.getMonth() + 1) + "-" + ("0" + d.getDate()).slice(-2) + " " +
+      ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+  }
+
+  async function loadTargets() {
+    try {
+      var params = { limit: 500 };
+      var type = $("targetType").value;
+      if (type) params.scope_type = type;
+      var enabled = $("targetEnabled").value;
+      if (enabled !== "") params.enabled = enabled;
+      var search = $("targetSearch").value.trim();
+      if (search) params.search = search;
+      var x = (await api("targets", params)) || {};
+      var rows = x.targets || [];
+      if (!rows.length) {
+        $("targets").innerHTML = '<div class="hint">还没有目标。群或私聊发一条消息后会自动出现。</div>';
+        return;
+      }
+      var h = "<table><tr><th>类型</th><th>名称</th><th>UMO</th><th>消息</th><th>最近活跃</th><th>状态</th><th>上次发送 / 错误</th><th>操作</th></tr>";
+      rows.forEach(function (r) {
+        var kind = r.scope_type === "group" ? "群聊" : r.scope_type === "private" ? "私聊" : "未知";
+        var state = r.enabled ? '<span class="pill">启用</span>' : '<span class="pill off">关闭</span>';
+        var last = r.last_error ? r.last_error : (r.last_greet_at ? fmtDateTime(r.last_greet_at) : "-");
+        h += "<tr><td>" + esc(kind) + "</td><td>" + esc(r.display_name || r.user_id || "-") +
+          '</td><td title="' + esc(r.umo) + '">' + esc(r.umo) + "</td><td>" + esc(r.message_count || 0) +
+          "</td><td>" + esc(fmtDateTime(r.last_seen)) + "</td><td>" + state +
+          '</td><td title="' + esc(last) + '">' + esc(last) + '</td><td><button class="btn mini" data-target-toggle="' +
+          esc(r.umo) + '" data-enabled="' + (r.enabled ? "1" : "0") + '">' + (r.enabled ? "关闭" : "启用") +
+          '</button> <button class="btn mini" data-target-test="' + esc(r.umo) + '">试发</button> ' +
+          '<button class="btn mini danger" data-target-delete="' + esc(r.umo) + '">删除</button></td></tr>';
+      });
+      $("targets").innerHTML = h + "</table>";
+    } catch (e) { failBox("targets", e); }
+  }
+
+  async function loadSendLogs() {
+    try {
+      var params = { days: $("logDays").value, limit: 100 };
+      var status = $("logStatus").value;
+      if (status) params.status = status;
+      var x = (await api("send_logs", params)) || {};
+      var c = x.counts || {};
+      $("logSummary").textContent = "近 " + params.days + " 天：成功 " + (c.success || 0) +
+        " · 失败 " + (c.failed || 0) + " · 跳过 " + (c.skipped || 0);
+      var rows = x.logs || [];
+      if (!rows.length) { $("sendLogs").innerHTML = '<div class="hint">没有发送记录。</div>'; return; }
+      var h = "<table><tr><th>时间</th><th>规则</th><th>目标</th><th>触发</th><th>状态</th><th>尝试</th><th>耗时</th><th>错误</th><th>内容</th></tr>";
+      rows.forEach(function (r) {
+        var state = r.status === "success" ? '<span class="pill">成功</span>' :
+          r.status === "failed" ? '<span class="pill bad">失败</span>' : '<span class="pill warn">跳过</span>';
+        h += "<tr><td>" + esc(fmtDateTime(r.created_at)) + "</td><td>" + esc(r.rule) +
+          '</td><td title="' + esc(r.scope) + '">' + esc(r.scope) + "</td><td>" + esc(r.trigger) +
+          "</td><td>" + state + "</td><td>" + esc(r.attempt) + "</td><td>" +
+          (r.latency_ms != null ? esc(r.latency_ms) + "ms" : "-") +
+          '</td><td title="' + esc(r.error) + '">' + esc(r.error || "-") +
+          '</td><td title="' + esc(r.message) + '">' + esc(r.message || "-") + "</td></tr>";
+      });
+      $("sendLogs").innerHTML = h + "</table>";
+    } catch (e) { failBox("sendLogs", e); }
+  }
+
+  async function loadDiagnose() {
+    try {
+      var x = (await api("diagnose")) || {};
+      var recent = x.recent || {};
+      var lines = [
+        "插件总开关：" + (x.enabled ? "开" : "关"),
+        "定时问候：" + (x.greeting_enabled ? "开" : "关") + "（自动发现：" + (x.auto_enabled ? "开" : "关") + "）",
+        "宿主 send_message：" + (x.send_message ? "可用" : "不可用"),
+        "Provider：" + (x.provider ? "可用" : "不可用"),
+        "下一条：" + (x.next_greeting || "无"),
+        "静默时段：" + (x.quiet_hours || "未设置"),
+        "今日：成功 " + (recent.success || 0) + " · 失败 " + (recent.failed || 0) + " · 跳过 " + (recent.skipped || 0)
+      ];
+      $("diagnose").innerHTML = lines.map(function (s) { return "<div>" + esc(s) + "</div>"; }).join("");
+    } catch (e) { failBox("diagnose", e); }
+  }
+
+  async function previewBroadcast() {
+    try {
+      var kind = $("broadcastKind").value;
+      var force = $("broadcastForce").checked;
+      var x = await api("broadcast", undefined, { kind: kind, force: force, confirm: false });
+      var label = kind === "night" ? "晚安" : "早安";
+      var hint = x.count ? ("将向 " + x.count + " 个目标发送" + label +
+        (force ? "（强制重发）" : "") + "。确认后才会真正发送。") : (x.hint || "没有可发送的目标");
+      $("broadcastHint").textContent = hint;
+      $("broadcastConfirmBtn").hidden = !x.count;
+    } catch (e) { toast((e && e.message) || "预览失败", "bad"); }
+  }
+
+  async function confirmBroadcast() {
+    try {
+      var kind = $("broadcastKind").value;
+      var force = $("broadcastForce").checked;
+      var label = kind === "night" ? "晚安" : "早安";
+      if (!window.confirm("确认向全部目标发送" + label + "？")) return;
+      var x = await api("broadcast", undefined, { kind: kind, force: force, confirm: true });
+      var text = "广播完成：目标 " + (x.total || 0) + "，成功 " + (x.sent || 0) +
+        "，跳过 " + (x.skipped || 0) + "，失败 " + (x.failed || 0);
+      toast(text);
+      $("broadcastHint").textContent = text;
+      $("broadcastConfirmBtn").hidden = true;
+      refresh();
+    } catch (e) { toast((e && e.message) || "广播失败", "bad"); }
   }
 
   // 随手记
@@ -283,21 +406,57 @@
   function refresh() {
     loadOverview(); loadNotes(); loadSessions(); loadStats();
     loadCalendar(); loadLinker(); loadRecs();
+    loadTargets(); loadSendLogs(); loadDiagnose();
   }
 
   async function doAction(fn) {
     try { await fn(); } catch (err) {
       var msg = (err && err.message) || "操作失败";
-      if (err && err.code === 401) msg = "口令错误（配置项 panel_token）——在右上角填入口令后再试";
+      if (err && err.code === 401) msg = "口令错误（配置项 高级 → 面板口令）——在右上角填入口令后再试";
       toast(msg, "bad");
     }
   }
 
   document.addEventListener("click", function (e) {
-    var b = e.target.closest("[data-act],[data-del-note],[data-fix-session],[data-del-session]");
+    var b = e.target.closest("[data-act],[data-del-note],[data-fix-session],[data-del-session],[data-target-toggle],[data-target-test],[data-target-delete]");
     if (!b) return;
     var act = b.getAttribute("data-act");
     if (act === "refresh") refresh();
+    else if (act === "broadcastPreview") previewBroadcast();
+    else if (act === "broadcastConfirm") confirmBroadcast();
+    else if (act === "retryOutbox") {
+      doAction(async function () {
+        var x = await api("outbox/retry", undefined, {});
+        toast("已放回队列 " + ((x && x.requeued) || 0) + " 条");
+        refresh();
+      });
+    } else if (b.hasAttribute("data-target-toggle")) {
+      var tumo = b.getAttribute("data-target-toggle");
+      var next = b.getAttribute("data-enabled") !== "1";
+      doAction(async function () {
+        await api("target/toggle", undefined, { umo: tumo, enabled: next });
+        toast(next ? "已启用目标" : "已关闭目标");
+        refresh();
+      });
+    } else if (b.hasAttribute("data-target-test")) {
+      var sumo = b.getAttribute("data-target-test");
+      var inputKind = window.prompt("试发类型：输入 早 或 晚", "早");
+      if (inputKind === null) return;
+      doAction(async function () {
+        var kind = inputKind.indexOf("晚") >= 0 ? "night" : "morning";
+        var x = await api("target/test", undefined, { umo: sumo, kind: kind });
+        toast(x && x.sent ? "已试发" : "试发失败，请看发送记录");
+        refresh();
+      });
+    } else if (b.hasAttribute("data-target-delete")) {
+      var dumo = b.getAttribute("data-target-delete");
+      if (!window.confirm("删除这个目标？\n" + dumo)) return;
+      doAction(async function () {
+        await api("target/delete", undefined, { umo: dumo });
+        toast("已删除目标");
+        refresh();
+      });
+    }
     else if (act === "prevMonth") {
       state.month--; if (state.month < 1) { state.month = 12; state.year--; }
       $("capsule").hidden = true; loadCalendar();
@@ -360,6 +519,16 @@
       storeSet("token", tk.value.trim());
       toast("口令已保存到本机浏览器");
     });
+    ["targetType", "targetEnabled"].forEach(function (id) {
+      var el = $(id);
+      if (el) el.addEventListener("change", loadTargets);
+    });
+    ["logDays", "logStatus"].forEach(function (id) {
+      var el = $(id);
+      if (el) el.addEventListener("change", loadSendLogs);
+    });
+    var ts = $("targetSearch");
+    if (ts) ts.addEventListener("input", loadTargets);
   }
 
   async function boot() {

@@ -105,6 +105,67 @@ class LifeStore:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    umo TEXT NOT NULL UNIQUE,
+                    platform TEXT NOT NULL DEFAULT '',
+                    scope_type TEXT NOT NULL DEFAULT 'unknown',
+                    group_id TEXT NOT NULL DEFAULT '',
+                    user_id TEXT NOT NULL DEFAULT '',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    first_seen REAL NOT NULL,
+                    last_seen REAL NOT NULL,
+                    message_count INTEGER NOT NULL DEFAULT 1,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    source TEXT NOT NULL DEFAULT 'discovered',
+                    last_greet_at REAL,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_targets_last_seen
+                    ON targets(last_seen);
+                CREATE TABLE IF NOT EXISTS send_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope TEXT NOT NULL,
+                    rule TEXT NOT NULL,
+                    day_key TEXT NOT NULL,
+                    trigger TEXT NOT NULL DEFAULT 'scheduled',
+                    status TEXT NOT NULL,
+                    attempt INTEGER NOT NULL DEFAULT 1,
+                    error TEXT NOT NULL DEFAULT '',
+                    message TEXT NOT NULL DEFAULT '',
+                    latency_ms INTEGER,
+                    provider TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    sent_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_send_logs_created
+                    ON send_logs(created_at);
+                CREATE INDEX IF NOT EXISTS idx_send_logs_scope_day
+                    ON send_logs(scope, day_key);
+                CREATE TABLE IF NOT EXISTS greeting_outbox (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope TEXT NOT NULL,
+                    rule TEXT NOT NULL,
+                    day_key TEXT NOT NULL,
+                    trigger TEXT NOT NULL DEFAULT 'scheduled',
+                    fire_at REAL NOT NULL,
+                    window_end REAL NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_retry_at REAL NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    message TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    sent_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_outbox_status
+                    ON greeting_outbox(status, next_retry_at);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_scheduled_unique
+                    ON greeting_outbox(scope, rule, day_key)
+                    WHERE trigger='scheduled';
                 """
             )
 
@@ -375,6 +436,300 @@ class LifeStore:
             ).fetchone()
             return row is not None
 
+    # ── 发送目标发现 ────────────────────────────────────────────────
+    def touch_target(self, umo: str, platform: str = "", scope_type: str = "unknown",
+                     group_id: str = "", user_id: str = "", display_name: str = "",
+                     source: str = "discovered", ts: Optional[float] = None) -> Dict[str, Any]:
+        """记录/更新一个可发送会话。每条消息调用一次，不依赖早晚安关键词。"""
+        ts = _now() if ts is None else ts
+        umo = str(umo or "").strip()
+        if not umo:
+            return {}
+        with self._lock, self._open() as conn:
+            conn.execute(
+                "INSERT INTO targets(umo,platform,scope_type,group_id,user_id,display_name,"
+                "first_seen,last_seen,message_count,enabled,source,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,1,1,?,?,?) "
+                "ON CONFLICT(umo) DO UPDATE SET "
+                "platform=CASE WHEN excluded.platform!='' THEN excluded.platform ELSE targets.platform END, "
+                "scope_type=CASE WHEN excluded.scope_type!='unknown' THEN excluded.scope_type ELSE targets.scope_type END, "
+                "group_id=CASE WHEN excluded.group_id!='' THEN excluded.group_id ELSE targets.group_id END, "
+                "user_id=CASE WHEN excluded.user_id!='' THEN excluded.user_id ELSE targets.user_id END, "
+                "display_name=CASE WHEN excluded.display_name!='' THEN excluded.display_name ELSE targets.display_name END, "
+                "last_seen=MAX(targets.last_seen, excluded.last_seen), "
+                "message_count=targets.message_count+1, updated_at=excluded.updated_at",
+                (umo, str(platform or ""), str(scope_type or "unknown"),
+                 str(group_id or ""), str(user_id or ""), str(display_name or ""),
+                 ts, ts, str(source or "discovered"), ts, ts),
+            )
+            row = conn.execute("SELECT * FROM targets WHERE umo=?", (umo,)).fetchone()
+            return dict(row) if row else {}
+
+    def get_target(self, umo: str) -> Optional[Dict[str, Any]]:
+        with self._lock, self._open() as conn:
+            row = conn.execute("SELECT * FROM targets WHERE umo=?", (str(umo),)).fetchone()
+            return dict(row) if row else None
+
+    def list_targets(self, scope_type: Optional[str] = None, enabled: Optional[bool] = None,
+                     active_days: Optional[int] = None, min_messages: Optional[int] = None,
+                     search: Optional[str] = None, limit: int = 100,
+                     ts: Optional[float] = None) -> List[Dict[str, Any]]:
+        sql, args = "SELECT * FROM targets WHERE 1=1", []
+        if scope_type:
+            sql += " AND scope_type=?"; args.append(scope_type)
+        if enabled is not None:
+            sql += " AND enabled=?"; args.append(1 if enabled else 0)
+        if active_days and int(active_days) > 0:
+            sql += " AND last_seen>=?"
+            args.append((_now() if ts is None else ts) - int(active_days) * 86400.0)
+        if min_messages and int(min_messages) > 0:
+            sql += " AND message_count>=?"; args.append(int(min_messages))
+        if search:
+            like = f"%{search}%"
+            sql += " AND (umo LIKE ? OR display_name LIKE ? OR group_id LIKE ? OR user_id LIKE ?)"
+            args.extend([like, like, like, like])
+        sql += " ORDER BY last_seen DESC, message_count DESC LIMIT ?"
+        args.append(max(1, int(limit)))
+        with self._lock, self._open() as conn:
+            return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    def set_target_enabled(self, umo: str, enabled: bool) -> bool:
+        with self._lock, self._open() as conn:
+            cur = conn.execute(
+                "UPDATE targets SET enabled=?, updated_at=? WHERE umo=?",
+                (1 if enabled else 0, _now(), str(umo)),
+            )
+            return cur.rowcount > 0
+
+    def delete_target(self, umo: str) -> bool:
+        with self._lock, self._open() as conn:
+            return conn.execute("DELETE FROM targets WHERE umo=?", (str(umo),)).rowcount > 0
+
+    def mark_target_greeted(self, umo: str, ts: Optional[float] = None) -> bool:
+        ts = _now() if ts is None else ts
+        with self._lock, self._open() as conn:
+            cur = conn.execute(
+                "UPDATE targets SET last_greet_at=?, last_error='', updated_at=? WHERE umo=?",
+                (ts, ts, str(umo)),
+            )
+            return cur.rowcount > 0
+
+    def mark_target_error(self, umo: str, error: str) -> bool:
+        with self._lock, self._open() as conn:
+            cur = conn.execute(
+                "UPDATE targets SET last_error=?, updated_at=? WHERE umo=?",
+                (str(error)[:1000], _now(), str(umo)),
+            )
+            return cur.rowcount > 0
+
+    def target_counts(self) -> Dict[str, int]:
+        with self._lock, self._open() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) total, "
+                "COALESCE(SUM(CASE WHEN enabled=1 THEN 1 ELSE 0 END), 0) enabled, "
+                "COALESCE(SUM(CASE WHEN scope_type='group' THEN 1 ELSE 0 END), 0) groups, "
+                "COALESCE(SUM(CASE WHEN scope_type='private' THEN 1 ELSE 0 END), 0) private "
+                "FROM targets"
+            ).fetchone()
+        return {k: int(row[k] or 0) for k in ("total", "enabled", "groups", "private")}
+
+    # ── 发送审计日志 ────────────────────────────────────────────────
+    def add_send_log(self, scope: str, rule: str, day_key: str, trigger: str = "scheduled",
+                     status: str = "success", attempt: int = 1, error: str = "",
+                     message: str = "", latency_ms: Optional[int] = None,
+                     provider: str = "", sent_at: Optional[float] = None,
+                     ts: Optional[float] = None) -> int:
+        ts = _now() if ts is None else ts
+        with self._lock, self._open() as conn:
+            cur = conn.execute(
+                "INSERT INTO send_logs(scope,rule,day_key,trigger,status,attempt,error,"
+                "message,latency_ms,provider,created_at,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (scope, rule, day_key, trigger, status, int(attempt), str(error)[:1000],
+                 str(message)[:2000], None if latency_ms is None else int(latency_ms),
+                 str(provider or ""), ts,
+                 sent_at if sent_at is not None else (ts if status == "success" else None)),
+            )
+            return int(cur.lastrowid)
+
+    def list_send_logs(self, days: Optional[int] = None, status: Optional[str] = None,
+                       scope: Optional[str] = None, limit: int = 100,
+                       ts: Optional[float] = None) -> List[Dict[str, Any]]:
+        sql, args = "SELECT * FROM send_logs WHERE 1=1", []
+        if days and int(days) > 0:
+            sql += " AND created_at>=?"
+            args.append((_now() if ts is None else ts) - int(days) * 86400.0)
+        if status:
+            sql += " AND status=?"; args.append(status)
+        if scope:
+            sql += " AND scope=?"; args.append(scope)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        args.append(max(1, int(limit)))
+        with self._lock, self._open() as conn:
+            return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    def send_log_counts(self, days: int = 1, ts: Optional[float] = None) -> Dict[str, int]:
+        since = (_now() if ts is None else ts) - max(0, int(days)) * 86400.0
+        with self._lock, self._open() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) c FROM send_logs WHERE created_at>=? GROUP BY status",
+                (since,),
+            ).fetchall()
+        out = {"success": 0, "failed": 0, "skipped": 0, "total": 0}
+        for row in rows:
+            key = str(row["status"])
+            out[key] = int(row["c"] or 0)
+            out["total"] += int(row["c"] or 0)
+        return out
+
+    def prune_send_logs(self, days: int) -> int:
+        days = int(days)
+        if days <= 0:
+            return 0
+        cutoff = _now() - days * 86400.0
+        with self._lock, self._open() as conn:
+            return conn.execute("DELETE FROM send_logs WHERE created_at<?", (cutoff,)).rowcount
+
+    def count_successful_sends(self, day_key: Optional[str] = None) -> int:
+        day_key = day_key or self.day_key()
+        with self._lock, self._open() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM send_logs WHERE day_key=? AND status='success'",
+                (day_key,),
+            ).fetchone()
+            return int(row[0] or 0)
+
+    # ── 持久化发送队列 ──────────────────────────────────────────────
+    def enqueue_greeting(self, scope: str, rule: str, day_key: str, fire_at: float,
+                         window_end: float, trigger: str = "scheduled",
+                         message: str = "", ts: Optional[float] = None) -> Dict[str, Any]:
+        """写入发送队列。scheduled 同一 scope+rule+day 只建一条；manual 可重复。"""
+        ts = _now() if ts is None else ts
+        with self._lock, self._open() as conn:
+            if trigger == "scheduled":
+                conn.execute(
+                    "INSERT OR IGNORE INTO greeting_outbox(scope,rule,day_key,trigger,fire_at,"
+                    "window_end,status,attempts,next_retry_at,last_error,message,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,'pending',0,0,'',?,?,?)",
+                    (scope, rule, day_key, trigger, fire_at, window_end, message, ts, ts),
+                )
+                row = conn.execute(
+                    "SELECT * FROM greeting_outbox WHERE scope=? AND rule=? AND day_key=? "
+                    "AND trigger='scheduled' ORDER BY id LIMIT 1",
+                    (scope, rule, day_key),
+                ).fetchone()
+            else:
+                cur = conn.execute(
+                    "INSERT INTO greeting_outbox(scope,rule,day_key,trigger,fire_at,window_end,"
+                    "status,attempts,next_retry_at,last_error,message,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,'pending',0,0,'',?,?,?)",
+                    (scope, rule, day_key, trigger, fire_at, window_end, message, ts, ts),
+                )
+                row = conn.execute(
+                    "SELECT * FROM greeting_outbox WHERE id=?", (cur.lastrowid,)
+                ).fetchone()
+            return dict(row) if row else {}
+
+    def get_outbox(self, scope: str, rule: str, day_key: str,
+                   trigger: str = "scheduled") -> Optional[Dict[str, Any]]:
+        with self._lock, self._open() as conn:
+            row = conn.execute(
+                "SELECT * FROM greeting_outbox WHERE scope=? AND rule=? AND day_key=? "
+                "AND trigger=? ORDER BY id LIMIT 1",
+                (scope, rule, day_key, trigger),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_outbox(self, status: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        sql, args = "SELECT * FROM greeting_outbox WHERE 1=1", []
+        if status:
+            sql += " AND status=?"; args.append(status)
+        sql += " ORDER BY id DESC LIMIT ?"; args.append(max(1, int(limit)))
+        with self._lock, self._open() as conn:
+            return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+    def mark_outbox_sending(self, outbox_id: int, ts: Optional[float] = None) -> bool:
+        ts = _now() if ts is None else ts
+        with self._lock, self._open() as conn:
+            cur = conn.execute(
+                "UPDATE greeting_outbox SET status='sending', updated_at=? WHERE id=?",
+                (ts, int(outbox_id)),
+            )
+            return cur.rowcount > 0
+
+    def mark_outbox_sent(self, outbox_id: int, ts: Optional[float] = None) -> bool:
+        ts = _now() if ts is None else ts
+        with self._lock, self._open() as conn:
+            cur = conn.execute(
+                "UPDATE greeting_outbox SET status='sent', sent_at=?, updated_at=? WHERE id=?",
+                (ts, ts, int(outbox_id)),
+            )
+            return cur.rowcount > 0
+
+    def mark_outbox_failed(self, outbox_id: int, error: str,
+                           next_retry_at: float = 0.0, final: bool = False,
+                           ts: Optional[float] = None) -> bool:
+        ts = _now() if ts is None else ts
+        with self._lock, self._open() as conn:
+            row = conn.execute(
+                "SELECT attempts FROM greeting_outbox WHERE id=?", (int(outbox_id),)
+            ).fetchone()
+            if not row:
+                return False
+            attempts = int(row["attempts"] or 0) + 1
+            conn.execute(
+                "UPDATE greeting_outbox SET status=?, attempts=?, next_retry_at=?, "
+                "last_error=?, updated_at=? WHERE id=?",
+                ("failed" if final else "pending", attempts,
+                 0.0 if final else float(next_retry_at), str(error)[:1000], ts, int(outbox_id)),
+            )
+            return True
+
+    def expire_outbox(self, ts: Optional[float] = None) -> int:
+        ts = _now() if ts is None else ts
+        with self._lock, self._open() as conn:
+            cur = conn.execute(
+                "UPDATE greeting_outbox SET status='failed', last_error='窗口已过期', "
+                "updated_at=? WHERE status='pending' AND window_end>0 AND window_end<?",
+                (ts, ts),
+            )
+            return cur.rowcount
+
+    def recover_outbox(self, stale_seconds: float = 300.0,
+                       ts: Optional[float] = None) -> int:
+        ts = _now() if ts is None else ts
+        cutoff = ts - max(1.0, float(stale_seconds))
+        with self._lock, self._open() as conn:
+            cur = conn.execute(
+                "UPDATE greeting_outbox SET status='pending', next_retry_at=0, updated_at=? "
+                "WHERE status='sending' AND updated_at<?",
+                (ts, cutoff),
+            )
+            return cur.rowcount
+
+    def requeue_failed_outbox(self, day_key: Optional[str] = None,
+                              ts: Optional[float] = None) -> int:
+        ts = _now() if ts is None else ts
+        sql = ("UPDATE greeting_outbox SET status='pending', attempts=0, next_retry_at=0, "
+               "last_error='', updated_at=? WHERE status='failed' "
+               "AND (window_end=0 OR window_end>=?)")
+        args: List[Any] = [ts, ts]
+        if day_key:
+            sql += " AND day_key=?"; args.append(day_key)
+        with self._lock, self._open() as conn:
+            return conn.execute(sql, args).rowcount
+
+    def outbox_counts(self) -> Dict[str, int]:
+        with self._lock, self._open() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) c FROM greeting_outbox GROUP BY status"
+            ).fetchall()
+        out = {"pending": 0, "sending": 0, "sent": 0, "failed": 0, "total": 0}
+        for row in rows:
+            key = str(row["status"])
+            out[key] = int(row["c"] or 0)
+            out["total"] += int(row["c"] or 0)
+        return out
+
     # ── 时光胶囊 / 生活年轮 ─────────────────────────────────────────
     def heatmap(self, days: int = 90, scope: Optional[str] = None,
                 user_id: Optional[str] = None,
@@ -534,6 +889,9 @@ class LifeStore:
                 "sessions": conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
                 "notes": conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0],
                 "sends": conn.execute("SELECT COUNT(*) FROM sends").fetchone()[0],
+                "targets": conn.execute("SELECT COUNT(*) FROM targets").fetchone()[0],
+                "send_logs": conn.execute("SELECT COUNT(*) FROM send_logs").fetchone()[0],
+                "outbox": conn.execute("SELECT COUNT(*) FROM greeting_outbox").fetchone()[0],
             }
 
     def export_all(self) -> Dict[str, Any]:
@@ -542,5 +900,8 @@ class LifeStore:
                 "sessions": [dict(r) for r in conn.execute("SELECT * FROM sessions").fetchall()],
                 "notes": [dict(r) for r in conn.execute("SELECT * FROM notes").fetchall()],
                 "sends": [dict(r) for r in conn.execute("SELECT * FROM sends").fetchall()],
+                "targets": [dict(r) for r in conn.execute("SELECT * FROM targets").fetchall()],
+                "send_logs": [dict(r) for r in conn.execute("SELECT * FROM send_logs").fetchall()],
+                "outbox": [dict(r) for r in conn.execute("SELECT * FROM greeting_outbox").fetchall()],
                 "exported_at": _now(),
             }
