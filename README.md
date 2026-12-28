@@ -22,10 +22,10 @@
 
 | 能力 | 说明 |
 | :--- | :--- |
-| 早晚安识别 | 可配置正则，识别「早安 / 晚安 / good morning / good night」等，全角半角归一化 |
+| 早晚安识别 | 整句精确匹配「早安 / 晚安 / good morning / good night」等，忽略首尾标点与空白；长句里提到不算 |
 | 作息会话 | `open / closed / abandoned` 三态，自动算睡眠时长，孤立早安按策略补全，超时会话自动清理 |
 | 回复模板池 | 早安 / 晚安 / 午间多行模板池，随机不重复，支持变量替换 |
-| 触发规则 | 默认早晚安触发词扩展，可自定义正则与主动问候规则（时段 / 窗口 / 提示词 / 回退） |
+| 触发规则 | 默认触发词整句匹配，可自定义正则；主动问候规则支持时段 / 窗口 / 提示词 / 回退 |
 | LLM 自定义 | 回复 / 系统 / 分析提示词可配，支持 `static` / `llm` / `mixed` 三模式 |
 | 定时主动问候 | 早 / 中 / 晚三段随机窗口，每会话每段每天只发一次；白名单 + 自动发现活跃会话，发送失败窗口内重试 |
 | 发送目标与记录 | 每次收到的消息自动记录会话；面板管理目标开关、试发、删除；发送成功 / 失败 / 跳过全部落日志 |
@@ -152,10 +152,10 @@
 | `basic.enable` | `true` | 插件总开关 |
 | `basic.timezone` | `Asia/Shanghai` | 统计日界线与问候计划使用的时区 |
 | `basic.day_boundary_hour` | `4` | 早于该点算前一天 |
-| `trigger.good_morning_patterns` | 多行正则 | 早安触发词，每行一条 |
-| `trigger.good_night_patterns` | 多行正则 | 晚安触发词，每行一条 |
-| `trigger.ignore_case` | `true` | 正则匹配忽略大小写 |
-| `trigger.duplicate_night_policy` | `update_open` | 重复晚安：`ignore` / `update_open` / `create_new` |
+| `trigger.good_morning_patterns` | 多行正则 | 早安触发词，每行一条；整句精确匹配，忽略首尾空白和标点 |
+| `trigger.good_night_patterns` | 多行正则 | 晚安触发词，每行一条；整句精确匹配，忽略首尾空白和标点 |
+| `trigger.ignore_case` | `true` | 整句匹配忽略大小写 |
+| `trigger.duplicate_night_policy` | `update_open` | 重复晚安：`ignore` / `update_open` / `create_new`；`update_open` 只更新时间、不重复回复 |
 | `trigger.orphan_morning_policy` | `warn_only` | 孤立早安：`warn_only` / `create_closed_session` |
 | `trigger.auto_fill_default_hours` | `7.5` | 自动补全会话默认时长 |
 | `trigger.max_open_session_hours` | `24` | 进行中会话超过该时长记为 abandoned |

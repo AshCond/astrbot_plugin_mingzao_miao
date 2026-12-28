@@ -775,9 +775,13 @@ class MingzaoMiaoPlugin(Star):
     async def on_message(self, event: AstrMessageEvent) -> None:
         if not self._enabled():
             return
+        if self._is_self_event(event):
+            return
+        text = str(getattr(event, "message_str", "") or "")
+        if text.lstrip().startswith(("/", "／")):
+            return
         self._touch_target(event)
         try:
-            text = str(getattr(event, "message_str", "") or "")
             det = self.matcher.detect(text)
             if det.kind == "none":
                 return

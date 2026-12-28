@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -13,8 +14,8 @@ from .config import cfg_get
 
 NIGHT_POLICIES = ("ignore", "update_open", "create_new")
 MORNING_POLICIES = ("warn_only", "create_closed_session")
-DEFAULT_MORNING_PATTERNS = "早安\n早上好\n早呀\n早安呀\n早哦\n早晨好\n起床啦\n醒啦\ngood\\s*morning"
-DEFAULT_NIGHT_PATTERNS = "晚安\n晚安啦\n晚安呀\n睡啦\n睡了\n睡觉啦\n去睡了\n准备睡了\ngood\\s*night"
+DEFAULT_MORNING_PATTERNS = "早安\n早上好\n早呀\n早上好呀\n早安呀\n早哦\n早晨好\n起床啦\n醒啦\ngood\\s*morning"
+DEFAULT_NIGHT_PATTERNS = "晚安\n晚安啦\n晚安呀\n睡觉啦\n睡啦\n睡了\n去睡了\n准备睡了\ngood\\s*night\n晚安好梦"
 
 
 @dataclass
@@ -59,14 +60,34 @@ class PatternMatcher:
                 out.append(ch)
         return "".join(out)
 
+    @staticmethod
+    def _strip_edges(text: str) -> str:
+        """只去掉首尾的空白、标点、符号和控制字符，保留正文中间的字符。"""
+        def is_edge(ch: str) -> bool:
+            return ch.isspace() or unicodedata.category(ch)[0] in ("P", "S", "C")
+
+        start, end = 0, len(text)
+        while start < end and is_edge(text[start]):
+            start += 1
+        while end > start and is_edge(text[end - 1]):
+            end -= 1
+        return text[start:end]
+
+    @classmethod
+    def clean(cls, text: str) -> str:
+        return cls._strip_edges(cls.normalize(text))
+
     def detect(self, text: str) -> Detection:
-        norm = self.normalize(text)
+        """整句精确匹配：去掉首尾空白与标点后，整条消息必须等于触发词。"""
+        norm = self.clean(text)
+        if not norm:
+            return Detection("none")
         for p in self.morning:
-            m = p.search(norm)
+            m = p.fullmatch(norm)
             if m:
                 return Detection("morning", m.group(0))
         for p in self.night:
-            m = p.search(norm)
+            m = p.fullmatch(norm)
             if m:
                 return Detection("night", m.group(0))
         return Detection("none")
@@ -83,7 +104,7 @@ def slot_of_hour(hour: int) -> str:
 
 @dataclass
 class LifecycleResult:
-    action: str                       # opened / closed / auto_filled / abandoned / ignored / none
+    action: str                       # opened / updated / closed / auto_filled / abandoned / ignored / none
     session: Optional[Dict[str, Any]] = None
     message: str = ""
 
@@ -111,9 +132,12 @@ class Lifecycle:
         )
         if existing and policy == "ignore":
             return LifecycleResult("ignored", existing[0], "今晚已经说过晚安啦")
+        duplicate = bool(existing) and policy == "update_open"
         session = self.store.open_night(
             scope, user_id, ts, new_session=bool(existing) and policy == "create_new"
         )
+        if duplicate:
+            return LifecycleResult("updated", session, "晚安时间已更新")
         return LifecycleResult("opened", session, "晚安记录已开启")
 
     def on_morning(self, scope: str, user_id: str,

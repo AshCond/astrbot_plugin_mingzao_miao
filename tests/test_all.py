@@ -20,6 +20,80 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+
+def _install_astrbot_stubs():
+    """始终安装最小 astrbot 替身，隔离本机真实 AstrBot 包。"""
+    if str(ROOT.parent) not in sys.path:
+        sys.path.insert(0, str(ROOT.parent))
+    astrbot = types.ModuleType("astrbot")
+    api = types.ModuleType("astrbot.api")
+    api.logger = types.SimpleNamespace(
+        info=lambda *a: None, warning=lambda *a: None,
+        error=lambda *a: None, debug=lambda *a: None)
+    event = types.ModuleType("astrbot.api.event")
+
+    class AstrMessageEvent:
+        pass
+
+    class MessageChain:
+        def __init__(self):
+            self.msg = None
+
+        def message(self, text):
+            self.msg = text
+            return self
+
+    class _Filter:
+        class EventMessageType:
+            ALL = "all"
+            GROUP_MESSAGE = "group"
+            PRIVATE_MESSAGE = "private"
+
+        def event_message_type(self, *a, **k):
+            return lambda f: f
+
+        def command(self, *a, **k):
+            return lambda f: f
+
+        def on_llm_request(self, *a, **k):
+            return lambda f: f
+
+        def on_llm_response(self, *a, **k):
+            return lambda f: f
+
+        def custom_filter(self, *a, **k):
+            return lambda f: f
+
+    event.AstrMessageEvent = AstrMessageEvent
+    event.MessageChain = MessageChain
+    event.filter = _Filter()
+    star = types.ModuleType("astrbot.api.star")
+
+    class Context:
+        pass
+
+    class Star:
+        def __init__(self, context):
+            self.context = context
+
+    star.Context = Context
+    star.Star = Star
+    web = types.ModuleType("astrbot.api.web")
+    web.json_response = None
+    web.request = None
+    api.event = event
+    api.star = star
+    api.web = web
+    astrbot.api = api
+    sys.modules["astrbot"] = astrbot
+    sys.modules["astrbot.api"] = api
+    sys.modules["astrbot.api.event"] = event
+    sys.modules["astrbot.api.star"] = star
+    sys.modules["astrbot.api.web"] = web
+
+
+_install_astrbot_stubs()
+
 from mingzao.store import LifeStore, _day_key  # noqa: E402
 from mingzao.lifecycle import PatternMatcher, Lifecycle, slot_of_hour  # noqa: E402
 from mingzao import greeting as mg  # noqa: E402
@@ -232,19 +306,36 @@ class StoreTest(unittest.TestCase):
 class MatcherTest(unittest.TestCase):
     def test_detect(self):
         m = PatternMatcher("早安\n早上好", "晚安\n睡啦", True)
-        self.assertEqual(m.detect("大家早上好呀").kind, "morning")
-        self.assertEqual(m.detect("我睡啦").kind, "night")
+        self.assertEqual(m.detect("大家早上好呀").kind, "none")
+        self.assertEqual(m.detect("我睡啦").kind, "none")
+        self.assertEqual(m.detect("早上好").kind, "morning")
+        self.assertEqual(m.detect("睡啦").kind, "night")
         self.assertEqual(m.detect("今天天气不错").kind, "none")
 
+    def test_exact_match_ignores_edge_punctuation(self):
+        m = PatternMatcher("早安\n早上好", "晚安\n睡啦", True)
+        self.assertEqual(m.detect("晚安！").kind, "night")
+        self.assertEqual(m.detect("“早上好”").kind, "morning")
+        self.assertEqual(m.detect("  晚安~  ").kind, "night")
+        self.assertEqual(m.detect("我昨天说了晚安").kind, "none")
+        self.assertEqual(m.detect("晚安，明天见").kind, "none")
+        self.assertEqual(m.detect("早安晚安").kind, "none")
+        self.assertEqual(m.detect("早").kind, "none")
+        self.assertEqual(m.detect("！！！").kind, "none")
+
     def test_fullwidth(self):
-        m = PatternMatcher("早上好", "晚安", True)
-        self.assertEqual(m.detect("早上好").kind, "morning")
+        m = PatternMatcher("good morning", "晚安", True)
+        self.assertEqual(m.detect("ｇｏｏｄ　ｍｏｒｎｉｎｇ").kind, "morning")
+        self.assertEqual(m.detect("晚安！").kind, "night")
 
     def test_default_patterns_split(self):
         m = PatternMatcher("", "", True)
         self.assertEqual(m.detect("晚安啦").kind, "night")
         self.assertEqual(m.detect("早上好呀").kind, "morning")
+        self.assertEqual(m.detect("晚安好梦").kind, "night")
         self.assertEqual(m.detect("good night").kind, "night")
+        self.assertEqual(m.detect("good morning").kind, "morning")
+        self.assertEqual(m.detect("goodmorning").kind, "morning")
 
     def test_slot(self):
         self.assertEqual(slot_of_hour(7), "morning")
@@ -287,9 +378,10 @@ class LifecycleTest(unittest.TestCase):
     def test_duplicate_night_update_open(self):
         lc = Lifecycle(self.store, {"duplicate_night_policy": "update_open"})
         now = time.time()
-        lc.on_night("g", "u", now)
+        first = lc.on_night("g", "u", now)
         res = lc.on_night("g", "u", now + 600)
-        self.assertEqual(res.action, "opened")
+        self.assertEqual(first.action, "opened")
+        self.assertEqual(res.action, "updated")
         self.assertAlmostEqual(res.session["night_at"], now + 600, places=1)
         self.assertEqual(len(self.store.list_sessions(scope="g", user_id="u", state="open")), 1)
 
@@ -544,7 +636,7 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         self.store = LifeStore(Path(self.tmp.name))
         self.scheduler = None
         self.plugin = types.SimpleNamespace(
-            config={"panel_token": ""}, store=self.store, version="0.4.1",
+            config={"panel_token": ""}, store=self.store, version="0.5.0",
             scheduler=None, linker=None, plugin_name="astrbot_plugin_mingzao_miao",
         )
         self.api = pa.PanelApi(self.plugin, None)
@@ -561,7 +653,7 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         res = await self._call(self.api.h_overview())
         self.assertTrue(res["ok"])
         self.assertEqual(res["data"]["notes"], 1)
-        self.assertEqual(res["data"]["version"], "0.4.1")
+        self.assertEqual(res["data"]["version"], "0.5.0")
 
     async def test_heatmap_past_month(self):
         ts = datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc).timestamp()
@@ -913,6 +1005,37 @@ class PluginUnitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p.store.counts()["sessions"], 1)
         self.assertEqual(sent, ["晚安 小明"])
 
+    async def test_on_message_ignores_self_command_and_long_text(self):
+        ctx = FakeContext()
+        p = self.Ming(ctx, self._cfg(reply_mode="static", static_night="晚安 {name}"))
+        sent = []
+
+        def make_event(text, sender="u1", self_id=""):
+            async def send(chain):
+                sent.append(chain.msg)
+
+            return types.SimpleNamespace(
+                message_str=text, unified_msg_origin="umo:1",
+                get_group_id=lambda: "", get_session_id=lambda: "s1",
+                get_sender_id=lambda: sender, get_sender_name=lambda: "小明",
+                get_self_id=lambda: self_id,
+                send=send,
+            )
+
+        await p.on_message(make_event("我昨天说了晚安"))
+        await p.on_message(make_event("/早晚安 广播 晚安"))
+        await p.on_message(make_event("晚安", sender="u1", self_id="u1"))
+        self.assertEqual(p.store.counts()["sessions"], 0)
+        self.assertEqual(sent, [])
+
+        await p.on_message(make_event("晚安！"))
+        self.assertEqual(p.store.counts()["sessions"], 1)
+        self.assertEqual(sent, ["晚安 小明"])
+
+        await p.on_message(make_event("晚安"))
+        self.assertEqual(p.store.counts()["sessions"], 1)
+        self.assertEqual(sent, ["晚安 小明"])
+
     async def test_note_whitelist(self):
         ctx = FakeContext()
         p = self.Ming(ctx, self._cfg(note_whitelist=["umo:1"]))
@@ -1092,78 +1215,6 @@ class PluginUnitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p.scheduler.targets(), [])
 
 
-def _install_astrbot_stubs():
-    if "astrbot" in sys.modules:
-        return
-    astrbot = types.ModuleType("astrbot")
-    api = types.ModuleType("astrbot.api")
-    api.logger = types.SimpleNamespace(
-        info=lambda *a: None, warning=lambda *a: None,
-        error=lambda *a: None, debug=lambda *a: None)
-    event = types.ModuleType("astrbot.api.event")
-
-    class AstrMessageEvent:
-        pass
-
-    class MessageChain:
-        def __init__(self):
-            self.msg = None
-
-        def message(self, text):
-            self.msg = text
-            return self
-
-    class _Filter:
-        class EventMessageType:
-            ALL = "all"
-            GROUP_MESSAGE = "group"
-            PRIVATE_MESSAGE = "private"
-
-        def event_message_type(self, *a, **k):
-            return lambda f: f
-
-        def command(self, *a, **k):
-            return lambda f: f
-
-        def on_llm_request(self, *a, **k):
-            return lambda f: f
-
-        def on_llm_response(self, *a, **k):
-            return lambda f: f
-
-        def custom_filter(self, *a, **k):
-            return lambda f: f
-
-    event.AstrMessageEvent = AstrMessageEvent
-    event.MessageChain = MessageChain
-    event.filter = _Filter()
-    star = types.ModuleType("astrbot.api.star")
-
-    class Context:
-        pass
-
-    class Star:
-        def __init__(self, context):
-            self.context = context
-
-    star.Context = Context
-    star.Star = Star
-    web = types.ModuleType("astrbot.api.web")
-    web.json_response = None
-    web.request = None
-    api.event = event
-    api.star = star
-    api.web = web
-    astrbot.api = api
-    sys.modules["astrbot"] = astrbot
-    sys.modules["astrbot.api"] = api
-    sys.modules["astrbot.api.event"] = event
-    sys.modules["astrbot.api.star"] = star
-    sys.modules["astrbot.api.web"] = web
-    if str(ROOT.parent) not in sys.path:
-        sys.path.insert(0, str(ROOT.parent))
-
-
 class FakeConfig(dict):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
@@ -1212,7 +1263,7 @@ class IntegrityTest(unittest.TestCase):
         meta = (ROOT / "metadata.yaml").read_text(encoding="utf-8")
         self.assertIn("name: astrbot_plugin_mingzao_miao", meta)
         self.assertIn("target: plugin_page", meta)
-        self.assertIn("version: 0.4.1", meta)
+        self.assertIn("version: 0.5.0", meta)
 
     def test_author_and_repo(self):
         import yaml
@@ -1295,6 +1346,7 @@ class IntegrityTest(unittest.TestCase):
         self.assertIn("## v0.3.0", cl)
         self.assertIn("## v0.4.0", cl)
         self.assertIn("## v0.4.1", cl)
+        self.assertIn("## v0.5.0", cl)
         self.assertIn("用户可观察", cl)
         self.assertIn("测试", cl)
 
@@ -1313,8 +1365,8 @@ class IntegrityTest(unittest.TestCase):
             self.assertNotIn("record_external_memory", src)
 
     def test_version_consistency(self):
-        self.assertIn('__version__ = "0.4.1"', (ROOT / "__init__.py").read_text(encoding="utf-8"))
-        self.assertIn('CORE_VERSION = "0.4.1"',
+        self.assertIn('__version__ = "0.5.0"', (ROOT / "__init__.py").read_text(encoding="utf-8"))
+        self.assertIn('CORE_VERSION = "0.5.0"',
                       (ROOT / "mingzao" / "__init__.py").read_text(encoding="utf-8"))
 
 
@@ -1364,7 +1416,7 @@ sys.modules["astrbot.api.star"] = star
 sys.modules["astrbot.api.web"] = web
 sys.path.insert(0, r"ROOTPATH")
 import astrbot_plugin_mingzao_miao as pkg
-assert pkg.__version__ == "0.4.1", pkg.__version__
+assert pkg.__version__ == "0.5.0", pkg.__version__
 assert pkg.MingzaoMiaoPlugin is not None
 print("IMPORT_OK", pkg.__version__)
 '''.replace("ROOTPATH", str(ROOT.parent))

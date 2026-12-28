@@ -289,17 +289,17 @@
     },
     "items": {
       "good_morning_patterns": {
-        "description": "早安触发正则，每行一条，# 开头忽略",
+        "description": "早安触发词（整句精确匹配，忽略首尾空白和标点），每行一条正则，# 开头忽略",
         "type": "text",
-        "default": "早安\n早上好\n早呀\n早上好呀\n早安呀\n早哦\n早晨好\n起床啦\n醒啦\ngood morning"
+        "default": "早安\n早上好\n早呀\n早上好呀\n早安呀\n早哦\n早晨好\n起床啦\n醒啦\ngood\\s*morning"
       },
       "good_night_patterns": {
-        "description": "晚安触发正则，每行一条，# 开头忽略",
+        "description": "晚安触发词（整句精确匹配，忽略首尾空白和标点），每行一条正则，# 开头忽略",
         "type": "text",
-        "default": "晚安\n晚安啦\n晚安呀\n睡觉啦\n睡啦\n睡了\n去睡了\n准备睡了\ngood night\n晚安好梦"
+        "default": "晚安\n晚安啦\n晚安呀\n睡觉啦\n睡啦\n睡了\n去睡了\n准备睡了\ngood\\s*night\n晚安好梦"
       },
       "ignore_case": {
-        "description": "正则匹配忽略大小写",
+        "description": "整句匹配忽略大小写",
         "type": "bool",
         "default": true
       },
@@ -409,19 +409,19 @@
     "invisible": true
   },
   "good_morning_patterns": {
-    "description": "早安触发正则，每行一条，# 开头忽略",
+    "description": "早安触发词（整句精确匹配，忽略首尾空白和标点），每行一条正则，# 开头忽略",
     "type": "text",
-    "default": "早安\n早上好\n早呀\n早上好呀\n早安呀\n早哦\n早晨好\n起床啦\n醒啦\ngood morning",
+    "default": "早安\n早上好\n早呀\n早上好呀\n早安呀\n早哦\n早晨好\n起床啦\n醒啦\ngood\\s*morning",
     "invisible": true
   },
   "good_night_patterns": {
-    "description": "晚安触发正则，每行一条，# 开头忽略",
+    "description": "晚安触发词（整句精确匹配，忽略首尾空白和标点），每行一条正则，# 开头忽略",
     "type": "text",
-    "default": "晚安\n晚安啦\n晚安呀\n睡觉啦\n睡啦\n睡了\n去睡了\n准备睡了\ngood night\n晚安好梦",
+    "default": "晚安\n晚安啦\n晚安呀\n睡觉啦\n睡啦\n睡了\n去睡了\n准备睡了\ngood\\s*night\n晚安好梦",
     "invisible": true
   },
   "ignore_case": {
-    "description": "正则匹配忽略大小写",
+    "description": "整句匹配忽略大小写",
     "type": "bool",
     "default": true,
     "invisible": true
