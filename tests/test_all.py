@@ -454,6 +454,32 @@ class GreetingTest(unittest.TestCase):
         sch2.rebuild(plan.fire_at + 60)
         self.assertEqual(len(sch2.due(plan.fire_at + 120)), 0)
 
+    def test_due_skips_when_target_already_said(self):
+        tz = timezone(timedelta(hours=8))
+        day = datetime.now(tz).strftime("%Y-%m-%d")
+        night_base = datetime.strptime(day + " 23:00", "%Y-%m-%d %H:%M").replace(tzinfo=tz).timestamp()
+        sch = mg.GreetingScheduler(self._cfg(greeting_rules=[
+            {"name": "晚安", "slot": "evening", "base": "23:00",
+             "before": 0, "after": 60, "enabled": True},
+        ]), self.store)
+        sch.rebuild(night_base - 60)
+        night = sch._plans["g1|晚安"]
+        self.assertEqual(len(sch.due(night.fire_at + 1)), 1)
+        self.store.open_night("g1", "u1", night.fire_at - 600)
+        self.assertEqual(sch.due(night.fire_at + 2), [])
+
+        morning_base = datetime.strptime(day + " 08:00", "%Y-%m-%d %H:%M").replace(tzinfo=tz).timestamp()
+        sch2 = mg.GreetingScheduler(self._cfg(greeting_rules=[
+            {"name": "早安", "slot": "morning", "base": "08:00",
+             "before": 0, "after": 60, "enabled": True},
+        ]), self.store)
+        sch2.rebuild(morning_base - 60)
+        morning = sch2._plans["g1|早安"]
+        self.assertEqual(len(sch2.due(morning.fire_at + 1)), 1)
+        self.store.open_night("g1", "u1", morning_base - 3600)
+        self.store.close_with_morning("g1", "u1", morning_base - 600)
+        self.assertEqual(sch2.due(morning.fire_at + 2), [])
+
     def test_failure_retry_then_give_up(self):
         cfg = self._cfg(greeting_rules=[
             {"name": "早安", "base": "08:00", "before": 0, "after": 60, "enabled": True}
@@ -636,7 +662,7 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         self.store = LifeStore(Path(self.tmp.name))
         self.scheduler = None
         self.plugin = types.SimpleNamespace(
-            config={"panel_token": ""}, store=self.store, version="0.5.0",
+            config={"panel_token": ""}, store=self.store, version="0.5.1",
             scheduler=None, linker=None, plugin_name="astrbot_plugin_mingzao_miao",
         )
         self.api = pa.PanelApi(self.plugin, None)
@@ -653,7 +679,7 @@ class PanelApiTest(unittest.IsolatedAsyncioTestCase):
         res = await self._call(self.api.h_overview())
         self.assertTrue(res["ok"])
         self.assertEqual(res["data"]["notes"], 1)
-        self.assertEqual(res["data"]["version"], "0.5.0")
+        self.assertEqual(res["data"]["version"], "0.5.1")
 
     async def test_heatmap_past_month(self):
         ts = datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc).timestamp()
@@ -1263,7 +1289,7 @@ class IntegrityTest(unittest.TestCase):
         meta = (ROOT / "metadata.yaml").read_text(encoding="utf-8")
         self.assertIn("name: astrbot_plugin_mingzao_miao", meta)
         self.assertIn("target: plugin_page", meta)
-        self.assertIn("version: 0.5.0", meta)
+        self.assertIn("version: 0.5.1", meta)
 
     def test_author_and_repo(self):
         import yaml
@@ -1347,6 +1373,7 @@ class IntegrityTest(unittest.TestCase):
         self.assertIn("## v0.4.0", cl)
         self.assertIn("## v0.4.1", cl)
         self.assertIn("## v0.5.0", cl)
+        self.assertIn("## v0.5.1", cl)
         self.assertIn("用户可观察", cl)
         self.assertIn("测试", cl)
 
@@ -1365,8 +1392,8 @@ class IntegrityTest(unittest.TestCase):
             self.assertNotIn("record_external_memory", src)
 
     def test_version_consistency(self):
-        self.assertIn('__version__ = "0.5.0"', (ROOT / "__init__.py").read_text(encoding="utf-8"))
-        self.assertIn('CORE_VERSION = "0.5.0"',
+        self.assertIn('__version__ = "0.5.1"', (ROOT / "__init__.py").read_text(encoding="utf-8"))
+        self.assertIn('CORE_VERSION = "0.5.1"',
                       (ROOT / "mingzao" / "__init__.py").read_text(encoding="utf-8"))
 
 
@@ -1416,7 +1443,7 @@ sys.modules["astrbot.api.star"] = star
 sys.modules["astrbot.api.web"] = web
 sys.path.insert(0, r"ROOTPATH")
 import astrbot_plugin_mingzao_miao as pkg
-assert pkg.__version__ == "0.5.0", pkg.__version__
+assert pkg.__version__ == "0.5.1", pkg.__version__
 assert pkg.MingzaoMiaoPlugin is not None
 print("IMPORT_OK", pkg.__version__)
 '''.replace("ROOTPATH", str(ROOT.parent))

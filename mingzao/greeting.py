@@ -318,6 +318,36 @@ class GreetingScheduler:
                         plan.used = True
                 self._plans[f"{scope}|{name}"] = plan
 
+    def _already_said(self, scope: str, rule: Dict[str, Any], day: str) -> bool:
+        """目标会话当天已有人说过对应早晚安时，定时问候不再补发。"""
+        slot = str(rule.get("slot") or "")
+        if not slot:
+            name = str(rule.get("name") or "")
+            if "晚" in name:
+                slot = "evening"
+            elif "早" in name:
+                slot = "morning"
+        if slot == "morning":
+            field = "morning_at"
+        elif slot == "evening":
+            field = "night_at"
+        else:
+            return False
+        try:
+            rows = self.store.list_sessions(scope=scope, limit=200)
+        except Exception:
+            return False
+        for row in rows:
+            ts = row.get(field)
+            if ts is None:
+                continue
+            try:
+                if self._today_str(float(ts)) == day:
+                    return True
+            except Exception:
+                continue
+        return False
+
     def due(self, ts: Optional[float] = None) -> List[Plan]:
         """返回窗口内到点且尚未成功发送的计划；成功与否由 mark_sent/mark_failed 回写。"""
         ts = self.now_fn() if ts is None else ts
@@ -334,6 +364,9 @@ class GreetingScheduler:
             if ts < plan.fire_at or ts < plan.next_try:
                 continue
             if self.store.has_sent(plan.scope, plan.rule, plan.day or day):
+                plan.used = True
+                continue
+            if self._already_said(plan.scope, self.rule_of(plan.rule) or {}, day):
                 plan.used = True
                 continue
             due.append(plan)
